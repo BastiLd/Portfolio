@@ -1,0 +1,491 @@
+"use client";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Bloom, EffectComposer, Noise, ToneMapping, Vignette } from "@react-three/postprocessing";
+import { ToneMappingMode, BlendFunction } from "postprocessing";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { AudioEngine } from "@/lib/audio";
+import BrickPlate from "./BrickPlate";
+import FallWorld, { END_Y, SHAFT_DEPTH, type FallEvent, type FallWorldHandle } from "./FallWorld";
+import Figure, { type Expression, type FigureHandle } from "./Figure";
+
+// ---------------------------------------------------------------- Zeitplan
+const INTRO = 4.2; // Kranfahrt bis zur Figur
+const T_EDGE = 56 / 24; // Zeiten in der Blender-Animation
+const T_CROUCH = 62 / 24;
+const T_TAKEOFF = 72 / 24;
+const HANDOFF_Y = -40; // ab hier steuert der Code die Figur
+const G = 420;
+const V_MAX = 320;
+const STEER_R = 150;
+
+const SKY_TOP = new THREE.Color("#6f93c9");
+const SKY_HORIZON = new THREE.Color("#f5c79c");
+const DEEP = new THREE.Color("#0a0c1c");
+const DEEP_GLOW = new THREE.Color("#3b1f5c");
+
+type Phase = "title" | "intro" | "walk" | "fall" | "end";
+export type UiState = { phase: Phase; hint: boolean; flash: string | null };
+
+type Sim = {
+  phase: Phase;
+  t: number; // Zeit in der Phase
+  total: number;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  steer: THREE.Vector2;
+  lastLeg: number;
+  exprUntil: number;
+  expr: Expression;
+  riser: boolean;
+  musicFall: boolean;
+  fallen: boolean;
+};
+
+const v = new THREE.Vector3();
+const camGoal = new THREE.Vector3();
+const lookGoal = new THREE.Vector3();
+const qGoal = new THREE.Quaternion();
+const eTmp = new THREE.Euler();
+const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+
+/** Himmel als Verlauf auf einer großen Kugel, blendet beim Fall in die Tiefe über */
+function Sky({ depth }: { depth: React.RefObject<number> }) {
+  const mat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        depthWrite: false,
+        fog: false,
+        uniforms: {
+          top: { value: SKY_TOP.clone() },
+          horizon: { value: SKY_HORIZON.clone() },
+          deep: { value: DEEP.clone() },
+          glow: { value: DEEP_GLOW.clone() },
+          mixDeep: { value: 0 },
+        },
+        vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+        fragmentShader: `uniform vec3 top, horizon, deep, glow; uniform float mixDeep; varying vec3 vDir;
+          void main(){
+            float h = vDir.y;
+            vec3 sky = mix(horizon, top, smoothstep(-0.05, 0.6, h));
+            sky = mix(sky, horizon * 0.8, smoothstep(0.0, -0.4, h));
+            vec3 abyss = mix(glow, deep, smoothstep(-0.9, 0.4, h));
+            gl_FragColor = vec4(mix(sky, abyss, mixDeep), 1.0);
+            #include <colorspace_fragment>
+          }`,
+      }),
+    [],
+  );
+  const ref = useRef<THREE.Mesh>(null);
+  useFrame(({ camera }) => {
+    ref.current!.position.copy(camera.position);
+    mat.uniforms.mixDeep.value = THREE.MathUtils.clamp((depth.current - 60) / 500, 0, 1);
+  });
+  return (
+    <mesh ref={ref} material={mat} renderOrder={-1}>
+      <sphereGeometry args={[2500, 32, 16]} />
+    </mesh>
+  );
+}
+
+function Env() {
+  const { gl, scene } = useThree();
+  useEffect(() => {
+    const pm = new THREE.PMREMGenerator(gl);
+    const env = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = env;
+    scene.environmentIntensity = 0.55;
+    return () => {
+      env.dispose();
+      pm.dispose();
+    };
+  }, [gl, scene]);
+  return null;
+}
+
+function World({
+  runId,
+  started,
+  audio,
+  shot,
+  onUi,
+}: {
+  runId: number;
+  started: boolean;
+  audio: React.RefObject<AudioEngine | null>;
+  shot: number | null;
+  onUi: (u: Partial<UiState>) => void;
+}) {
+  const fig = useRef<FigureHandle>(null);
+  const fall = useRef<FallWorldHandle>(null);
+  const sun = useRef<THREE.DirectionalLight>(null);
+  const lamp = useRef<THREE.DirectionalLight>(null);
+  const glow = useRef<THREE.DirectionalLight>(null);
+  const fog = useRef<THREE.Fog>(null);
+  const depth = useRef(0);
+  const look = useRef(new THREE.Vector3(0, 10, -40));
+  const pointer = useRef(new THREE.Vector2());
+  const keys = useRef(new Set<string>());
+  const frozen = useRef(false);
+  const { camera } = useThree();
+  const sim = useRef<Sim>(null!);
+
+  const reset = useCallback(() => {
+    sim.current = {
+      phase: "title",
+      t: 0,
+      total: 0,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      steer: new THREE.Vector2(),
+      lastLeg: 0,
+      exprUntil: 0,
+      expr: "neutral",
+      riser: false,
+      musicFall: false,
+      fallen: false,
+    };
+    fig.current?.play(0);
+    fig.current?.setExpression("neutral");
+    fall.current?.reset();
+    frozen.current = false;
+  }, []);
+
+  useEffect(() => {
+    reset();
+    if (runId > 0) sim.current.phase = "intro";
+  }, [runId, reset]);
+  useEffect(() => {
+    if (started && sim.current.phase === "title") {
+      sim.current.phase = "intro";
+      sim.current.t = 0;
+      audio.current?.setSection("intro");
+    }
+  }, [started, audio]);
+
+  // Steuerung: Maus/Finger-Position und WASD/Pfeile
+  useEffect(() => {
+    const mv = (e: PointerEvent) => pointer.current.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+    const kd = (e: KeyboardEvent) => keys.current.add(e.key.toLowerCase());
+    const ku = (e: KeyboardEvent) => keys.current.delete(e.key.toLowerCase());
+    addEventListener("pointermove", mv);
+    addEventListener("pointerdown", mv);
+    addEventListener("keydown", kd);
+    addEventListener("keyup", ku);
+    return () => {
+      removeEventListener("pointermove", mv);
+      removeEventListener("pointerdown", mv);
+      removeEventListener("keydown", kd);
+      removeEventListener("keyup", ku);
+    };
+  }, []);
+
+  const setExpr = (s: Sim, e: Expression, hold = 0) => {
+    if (s.total < s.exprUntil && hold === 0) return;
+    s.expr = e;
+    s.exprUntil = s.total + hold;
+    fig.current?.setExpression(e);
+  };
+
+  const onFallEvent = (ev: FallEvent) => {
+    const s = sim.current;
+    if (ev.type === "bonk") {
+      audio.current?.bonk();
+      setExpr(s, "surprised", 0.7);
+    } else {
+      audio.current?.shatter();
+      setExpr(s, "happy", 1.2);
+      onUi({ flash: ev.title });
+    }
+  };
+
+  const step = (dt: number) => {
+    const s = sim.current;
+    const h = fig.current;
+    if (!h || !s) return;
+    const P = h.parts;
+    s.t += dt;
+    s.total += dt;
+
+    if (s.phase === "title") {
+      // langsame Kreisfahrt über die Platte
+      const a = -0.6 + s.total * 0.06;
+      camGoal.set(Math.sin(a) * 260, 120, -40 + Math.cos(a) * 260);
+      lookGoal.set(0, 8, -40);
+      camera.position.lerp(camGoal, 1 - Math.exp(-dt * 2));
+      look.current.lerp(lookGoal, 1 - Math.exp(-dt * 2));
+    } else if (s.phase === "intro") {
+      // Kranfahrt: von weit oben hinunter auf Augenhöhe der Figur
+      const k = ease(s.t / INTRO);
+      camGoal.set(THREE.MathUtils.lerp(240, 70, k), THREE.MathUtils.lerp(170, 26, k), THREE.MathUtils.lerp(-160, -40, k));
+      lookGoal.set(0, THREE.MathUtils.lerp(0, 26, k), THREE.MathUtils.lerp(-30, -70, k));
+      camera.position.lerp(camGoal, 1 - Math.exp(-dt * 4));
+      look.current.lerp(lookGoal, 1 - Math.exp(-dt * 4));
+      if (s.t > INTRO) {
+        s.phase = "walk";
+        s.t = 0;
+        h.play(0);
+      }
+    } else if (s.phase === "walk") {
+      h.mixer.update(dt);
+      const at = h.mixer.time;
+      P.fig.getWorldPosition(v);
+      // Schritte hörbar machen
+      const leg = P.leg_L.rotation.x;
+      if (at < T_EDGE && Math.sign(leg) !== Math.sign(s.lastLeg)) audio.current?.step();
+      s.lastLeg = leg;
+      if (at > T_EDGE + 0.15 && at < T_TAKEOFF) setExpr(s, "surprised");
+      if (at > T_TAKEOFF) setExpr(s, "happy");
+      if (!s.riser && at > T_CROUCH - 0.4) {
+        s.riser = true;
+        audio.current?.riser(1.0);
+      }
+      if (!s.musicFall && at > T_TAKEOFF + 0.25) {
+        s.musicFall = true;
+        audio.current?.setSection("fall");
+      }
+      if (at < T_EDGE) {
+        camGoal.set(v.x + 70, v.y + 24, v.z + 34);
+        lookGoal.set(v.x, v.y + 20, v.z + 8);
+      } else if (at < T_TAKEOFF) {
+        camGoal.set(v.x + 70, v.y + 95, v.z - 135);
+        lookGoal.set(v.x * 0.5, v.y + 6, v.z * 0.5);
+      } else {
+        camGoal.set(v.x * 0.3, v.y + 110, v.z * 0.3 + 40);
+        lookGoal.set(v.x, v.y - 20, v.z);
+      }
+      const k = 1 - Math.exp(-dt * (at < T_TAKEOFF ? 3 : 5));
+      camera.position.lerp(camGoal, k);
+      look.current.lerp(lookGoal, k);
+      if (v.y < HANDOFF_Y && at > T_TAKEOFF) {
+        // Übergabe an die Fallsteuerung, Geschwindigkeit aus dem Blender-Wurf übernehmen
+        h.release();
+        h.mixer.stopAllAction();
+        s.phase = "fall";
+        s.t = 0;
+        s.pos.copy(P.fig.position);
+        s.vel.set(0, -200, 0);
+        setExpr(s, "surprised", 1.4);
+        onUi({ phase: "fall", hint: true });
+      }
+    } else if (s.phase === "fall") {
+      // Eingabe -> Zielposition in der Ebene
+      const kx = (keys.current.has("d") || keys.current.has("arrowright") ? 1 : 0) - (keys.current.has("a") || keys.current.has("arrowleft") ? 1 : 0);
+      const kz = (keys.current.has("s") || keys.current.has("arrowdown") ? 1 : 0) - (keys.current.has("w") || keys.current.has("arrowup") ? 1 : 0);
+      if (kx || kz) s.steer.set(THREE.MathUtils.clamp(s.steer.x + kx * dt * 1.6, -1, 1), THREE.MathUtils.clamp(s.steer.y + kz * dt * 1.6, -1, 1));
+      else if (shot === null) s.steer.set(pointer.current.x, -pointer.current.y);
+      else s.steer.set(Math.sin(s.t * 0.7) * 0.6, Math.cos(s.t * 0.5) * 0.4);
+      // In den ersten Metern hält die Röhre die Figur in der Mitte
+      const inShaft = s.pos.y > -SHAFT_DEPTH;
+      const R = inShaft ? 0 : STEER_R * ease((-s.pos.y - SHAFT_DEPTH) / 300);
+      const tx = s.steer.x * R;
+      const tz = s.steer.y * R;
+      const ax = (tx - s.pos.x) * 6 - s.vel.x * 3.2;
+      const az = (tz - s.pos.z) * 6 - s.vel.z * 3.2;
+      s.vel.x += ax * dt;
+      s.vel.z += az * dt;
+      s.vel.y = Math.max(s.vel.y - G * dt, -V_MAX);
+      s.pos.addScaledVector(s.vel, dt);
+      if (inShaft) {
+        s.pos.x *= 1 - dt * 3;
+        s.pos.z *= 1 - dt * 3;
+      }
+      P.fig.position.copy(s.pos);
+      // Pose: auf dem Rücken, Gesicht zur Kamera, Arme und Beine rudern
+      const t = s.t;
+      eTmp.set(-Math.PI / 2 + Math.sin(t * 2.1) * 0.12 + s.vel.z * 0.0025, Math.sin(t * 0.8) * 0.25, -s.vel.x * 0.004);
+      qGoal.setFromEuler(eTmp);
+      P.fig.quaternion.slerp(qGoal, 1 - Math.exp(-dt * 3));
+      P.arm_L.rotation.set(h.restArm.L.x - 2.3 + Math.sin(t * 7) * 0.35, h.restArm.L.y - 0.5, h.restArm.L.z);
+      P.arm_R.rotation.set(h.restArm.R.x - 2.3 + Math.sin(t * 7 + 1.7) * 0.35, h.restArm.R.y + 0.5, h.restArm.R.z);
+      P.leg_L.rotation.x = Math.sin(t * 5.5) * 0.4;
+      P.leg_R.rotation.x = -Math.sin(t * 5.5) * 0.4;
+      P.head.rotation.set(-0.25 + Math.sin(t * 1.3) * 0.08, Math.sin(t * 0.9) * 0.2, 0);
+      if (s.t > 1.6) setExpr(s, "happy");
+      audio.current?.setWind(Math.min(1, -s.vel.y / V_MAX));
+      // Kamera: über der Figur, leicht Richtung Füße, mit Atem und Wackeln
+      const shake = Math.min(1, -s.vel.y / V_MAX);
+      camGoal.set(s.pos.x * 0.6, s.pos.y + 120, s.pos.z * 0.6 + 62);
+      camGoal.x += Math.sin(s.total * 13) * 0.8 * shake;
+      camGoal.z += Math.cos(s.total * 11) * 0.8 * shake;
+      lookGoal.set(s.pos.x, s.pos.y - 70, s.pos.z - 12);
+      const k = 1 - Math.exp(-dt * 6);
+      camera.position.lerp(camGoal, k);
+      look.current.lerp(lookGoal, k);
+      // Kamera in der Röhre halten
+      if (camera.position.y < 0 && camera.position.y > -SHAFT_DEPTH - 80) {
+        const r = Math.hypot(camera.position.x, camera.position.z);
+        if (r > 14) camera.position.setX((camera.position.x / r) * 14).setZ((camera.position.z / r) * 14);
+      }
+      if (s.pos.y < END_Y && !s.fallen) {
+        s.fallen = true;
+        s.phase = "end";
+        audio.current?.setSection("end");
+        audio.current?.setWind(0);
+        onUi({ phase: "end", hint: false });
+      }
+    } else if (s.phase === "end") {
+      s.pos.y -= 300 * dt;
+      P.fig.position.copy(s.pos);
+      camera.position.y -= 260 * dt;
+      look.current.y -= 300 * dt;
+    }
+
+    P.fig.getWorldPosition(v);
+    fall.current?.update(v, dt, s.phase === "fall", onFallEvent);
+    camera.lookAt(look.current);
+    const pcam = camera as THREE.PerspectiveCamera;
+    const fov = s.phase === "fall" ? 44 + Math.min(1, -s.vel.y / V_MAX) * 14 : 40;
+    pcam.fov += (fov - pcam.fov) * (1 - Math.exp(-dt * 2));
+    pcam.updateProjectionMatrix();
+
+    // Licht und Nebel je nach Tiefe
+    depth.current = Math.max(0, -v.y);
+    const deep = THREE.MathUtils.clamp((depth.current - 60) / 500, 0, 1);
+    if (fog.current) {
+      fog.current.color.copy(SKY_HORIZON).lerp(DEEP, deep);
+      fog.current.near = THREE.MathUtils.lerp(300, 380, deep);
+      fog.current.far = THREE.MathUtils.lerp(900, 1500, deep);
+    }
+    if (sun.current) {
+      sun.current.intensity = 3.2 * (1 - deep);
+      sun.current.target.position.set(v.x, Math.min(0, v.y), v.z);
+      sun.current.position.set(v.x - 180, Math.min(0, v.y) + 150, v.z + 160);
+      sun.current.target.updateMatrixWorld();
+    }
+    // Im Fall: Richtungslichter, die mitwandern (keine Punktlichter: die überstrahlen direkt vor der Kamera)
+    if (lamp.current) {
+      lamp.current.position.set(v.x + 80, v.y + 200, v.z + 120);
+      lamp.current.target.position.copy(v);
+      lamp.current.target.updateMatrixWorld();
+      lamp.current.intensity = deep * 2.2;
+    }
+    if (glow.current) {
+      glow.current.position.set(v.x - 60, v.y - 300, v.z - 40);
+      glow.current.target.position.copy(v);
+      glow.current.target.updateMatrixWorld();
+      glow.current.intensity = deep * 3.0;
+    }
+  };
+
+  useFrame((_, dt) => {
+    if (frozen.current) return;
+    if (shot !== null && fig.current && sim.current) {
+      // Prüfmodus: deterministisch bis zum gewünschten Zeitpunkt vorspulen und einfrieren
+      sim.current.phase = "intro";
+      for (let t = 0; t < shot; t += 1 / 30) step(1 / 30);
+      frozen.current = true;
+      return;
+    }
+    step(Math.min(dt, 1 / 20));
+  });
+
+  return (
+    <>
+      <Sky depth={depth} />
+      <fog ref={fog} attach="fog" args={[SKY_HORIZON, 300, 900]} />
+      <Env />
+      <hemisphereLight args={["#cfe0ff", "#41613d", 0.6]} />
+      <directionalLight
+        ref={sun}
+        color="#ffd2a3"
+        intensity={3.2}
+        position={[-180, 150, 160]}
+        castShadow
+        shadow-mapSize={[2048, 2048]}
+        shadow-camera-left={-200}
+        shadow-camera-right={200}
+        shadow-camera-top={200}
+        shadow-camera-bottom={-200}
+        shadow-camera-near={10}
+        shadow-camera-far={800}
+        shadow-bias={-0.0004}
+        shadow-normalBias={0.4}
+      />
+      <directionalLight position={[200, 80, -160]} intensity={0.7} color="#a9c4ff" />
+      <directionalLight ref={lamp} color="#ffe2bf" intensity={0} />
+      <directionalLight ref={glow} color="#b06bff" intensity={0} />
+      <BrickPlate />
+      <Figure ref={fig} />
+      <FallWorld ref={fall} />
+    </>
+  );
+}
+
+export default function Experience() {
+  const audio = useRef<AudioEngine | null>(null);
+  const [started, setStarted] = useState(false);
+  const [runId, setRunId] = useState(0);
+  const [ui, setUi] = useState<UiState>({ phase: "title", hint: false, flash: null });
+  // Prüfmodus ?shot=12 erst nach dem Laden lesen (sonst passt das HTML nicht zum Server-Render)
+  const [shot, setShot] = useState<number | null>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search).get("shot");
+    setShot(p === null ? null : Number(p));
+    setReady(true);
+  }, []);
+  const onUi = useCallback((u: Partial<UiState>) => setUi((s) => ({ ...s, ...u })), []);
+
+  useEffect(() => {
+    if (!ui.flash) return;
+    const id = setTimeout(() => setUi((s) => ({ ...s, flash: null })), 1600);
+    return () => clearTimeout(id);
+  }, [ui.flash]);
+  useEffect(() => () => audio.current?.stop(), []);
+
+  const start = async () => {
+    if (!audio.current) audio.current = new AudioEngine();
+    await audio.current.start();
+    audio.current.setSection("intro");
+    setStarted(true);
+    setUi({ phase: "intro", hint: false, flash: null });
+  };
+  const again = () => {
+    audio.current?.setSection("intro");
+    setUi({ phase: "intro", hint: false, flash: null });
+    setRunId((r) => r + 1);
+  };
+
+  const cinema = shot !== null || ui.phase !== "title";
+
+  return (
+    <>
+      <Canvas shadows dpr={[1, 2]} gl={{ antialias: true }} camera={{ fov: 40, near: 1, far: 6000, position: [240, 140, -200] }}>
+        <Suspense fallback={null}>
+          {ready && <World runId={runId} started={started || shot !== null} audio={audio} shot={shot} onUi={onUi} />}
+          <EffectComposer multisampling={4}>
+            <Bloom mipmapBlur intensity={0.55} luminanceThreshold={0.97} luminanceSmoothing={0.2} />
+            <Vignette offset={0.28} darkness={0.62} />
+            <Noise premultiply blendFunction={BlendFunction.SOFT_LIGHT} opacity={0.2} />
+            <ToneMapping mode={ToneMappingMode.AGX} />
+          </EffectComposer>
+        </Suspense>
+      </Canvas>
+
+      <div className={`bars ${cinema ? "on" : ""}`}>
+        <i />
+        <i />
+      </div>
+
+      {ready && shot === null && ui.phase === "title" && (
+        <div className="title">
+          <h1>Portfolio</h1>
+          <p>Ein Sprung durch fünf Welten</p>
+          <button onClick={start}>Starten · mit Ton</button>
+          <small>Kopfhörer empfohlen</small>
+        </div>
+      )}
+      {ui.phase === "intro" && shot === null && <div className="chapter">Akt 1 · Klemmbaustein</div>}
+      {ui.hint && ui.phase === "fall" && <div className="hint-fall">Steuern: Maus, Finger oder WASD</div>}
+      {ui.flash && <div className="flash">{ui.flash}</div>}
+      <div className={`end ${ui.phase === "end" ? "on" : ""}`}>
+        <p className="kicker">Ende von Akt 1</p>
+        <h2>Akt 2 · Aquarell folgt</h2>
+        {ui.phase === "end" && <button onClick={again}>Nochmal springen</button>}
+      </div>
+    </>
+  );
+}

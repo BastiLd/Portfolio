@@ -1,9 +1,9 @@
-import Act1Intro from "@/components/Act1Intro";
+import Experience from "@/components/Experience";
 
 export default function Page() {
   return (
     <main>
-      <Act1Intro />
+      <Experience />
     </main>
   );
 }

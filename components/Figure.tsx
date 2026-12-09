@@ -1,7 +1,6 @@
 "use client";
 import { useGLTF } from "@react-three/drei";
-import { useFrame } from "@react-three/fiber";
-import { forwardRef, useEffect, useImperativeHandle, useMemo } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import * as THREE from "three";
 
 const BASE = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
@@ -9,43 +8,62 @@ export const FIGURE_URL = `${BASE}/models/figure.glb`;
 
 /**
  * Austauschbare Teile der Figur: Materialname im GLB -> Dateiname im Skin-Ordner.
- * Ein neuer Skin ist einfach ein Ordner unter public/skins/<name>/ mit denselben PNGs.
+ * Ein neuer Skin ist ein Ordner unter public/skins/<name>/ mit denselben PNGs.
  */
 const SKIN_SLOTS: Record<string, string> = {
-  M_head: "head.png",
   M_torso: "torso.png",
   M_sleeve: "sleeve.png",
   M_pants: "pants.png",
   M_shoe: "shoe.png",
+  M_hair: "hair.png",
 };
+export type Expression = "neutral" | "surprised" | "happy";
+const FACE_FILES: Record<Expression, string> = {
+  neutral: "head.png",
+  surprised: "head_surprised.png",
+  happy: "head_happy.png",
+};
+
+export type FigureParts = Record<"fig" | "head" | "torso" | "arm_L" | "arm_R" | "hand_L" | "hand_R" | "leg_L" | "leg_R", THREE.Object3D>;
 
 export type FigureHandle = {
-  root: THREE.Object3D | null;
-  play: () => void;
-  time: () => number;
+  parts: FigureParts;
+  mixer: THREE.AnimationMixer;
   duration: number;
+  /** Blender-Animation ab Zeitpunkt t starten */
+  play: (t?: number) => void;
+  /** Animation anhalten, Figur wird ab jetzt per Code bewegt */
+  release: () => void;
+  setExpression: (e: Expression) => void;
+  /** Grundstellung der Arme (Neigung aus Blender), damit Code-Posen darauf aufbauen */
+  restArm: { L: THREE.Euler; R: THREE.Euler };
 };
 
-type Props = { skin?: string };
+function prepTexture(tex: THREE.Texture) {
+  tex.flipY = false; // glTF-Konvention
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = 8;
+  return tex;
+}
 
-const Figure = forwardRef<FigureHandle, Props>(function Figure({ skin = "pixel-miner" }, ref) {
+const Figure = forwardRef<FigureHandle, { skin?: string }>(function Figure({ skin = "pixel-miner" }, ref) {
   const { scene, animations } = useGLTF(FIGURE_URL);
   const mixer = useMemo(() => new THREE.AnimationMixer(scene), [scene]);
   const actions = useMemo(() => animations.map((c) => mixer.clipAction(c)), [animations, mixer]);
-  // Eigene Uhr mit begrenztem Zeitschritt: Ruckler oder Ladepausen lassen keine Animation ueberspringen.
-  // ?t=3.2 friert die Szene zum Pruefen auf diesem Zeitpunkt ein.
-  const frozen = useMemo(() => {
-    if (typeof window === "undefined") return null;
-    const t = new URLSearchParams(window.location.search).get("t");
-    return t === null ? null : Number(t);
-  }, []);
-  useFrame((_, dt) => {
-    if (frozen !== null) mixer.setTime(frozen);
-    else mixer.update(Math.min(dt, 1 / 20));
-  });
   const duration = useMemo(() => Math.max(...animations.map((a) => a.duration)), [animations]);
+  const faces = useRef<Partial<Record<Expression, THREE.Texture>>>({});
+  const headMat = useRef<THREE.MeshStandardMaterial | null>(null);
 
-  // Skin austauschen: Texturen aus public/skins/<skin>/ laden
+  const parts = useMemo(() => {
+    const p = {} as FigureParts;
+    for (const n of ["fig", "head", "torso", "arm_L", "arm_R", "hand_L", "hand_R", "leg_L", "leg_R"] as const)
+      p[n] = scene.getObjectByName(n)!;
+    return p;
+  }, [scene]);
+  const restArm = useMemo(() => ({ L: parts.arm_L.rotation.clone(), R: parts.arm_R.rotation.clone() }), [parts]);
+
   useEffect(() => {
     const loader = new THREE.TextureLoader();
     scene.traverse((o) => {
@@ -53,41 +71,60 @@ const Figure = forwardRef<FigureHandle, Props>(function Figure({ skin = "pixel-m
       if (!mesh.isMesh) return;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      for (const m of mats as THREE.MeshStandardMaterial[]) {
+      const mats = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]) as THREE.MeshStandardMaterial[];
+      for (const m of mats) {
+        // Plastik: leichter Glanz, Spiegelungen aus der Umgebung
+        m.envMapIntensity = 0.9;
+        m.roughness = Math.min(m.roughness, 0.32);
+        if (m.name === "M_head") headMat.current = m;
         const file = SKIN_SLOTS[m.name];
-        if (!file) continue;
-        loader.load(`${BASE}/skins/${skin}/${file}`, (tex) => {
-          tex.flipY = false; // glTF-Konvention
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.magFilter = THREE.NearestFilter;
-          tex.minFilter = THREE.LinearMipmapLinearFilter;
-          tex.anisotropy = 8;
-          m.map = tex;
-          m.needsUpdate = true;
-        });
+        if (file)
+          loader.load(`${BASE}/skins/${skin}/${file}`, (tex) => {
+            m.map = prepTexture(tex);
+            m.needsUpdate = true;
+          });
       }
     });
+    for (const [e, file] of Object.entries(FACE_FILES))
+      loader.load(`${BASE}/skins/${skin}/${file}`, (tex) => {
+        faces.current[e as Expression] = prepTexture(tex);
+        if (e === "neutral" && headMat.current) {
+          headMat.current.map = faces.current.neutral!;
+          headMat.current.needsUpdate = true;
+        }
+      });
   }, [scene, skin]);
 
   useImperativeHandle(
     ref,
     () => ({
-      root: scene.getObjectByName("fig") ?? null,
+      parts,
+      mixer,
       duration,
-      time: () => mixer.time,
-      play: () => {
+      restArm,
+      play: (t = 0) => {
         mixer.stopAllAction();
-        mixer.setTime(0);
         actions.forEach((a) => {
           a.reset();
+          a.paused = false;
           a.setLoop(THREE.LoopOnce, 1);
           a.clampWhenFinished = true;
           a.play();
         });
+        mixer.setTime(t);
+      },
+      release: () => {
+        actions.forEach((a) => (a.paused = true));
+      },
+      setExpression: (e) => {
+        const tex = faces.current[e];
+        if (tex && headMat.current && headMat.current.map !== tex) {
+          headMat.current.map = tex;
+          headMat.current.needsUpdate = true;
+        }
       },
     }),
-    [scene, actions, mixer, duration],
+    [parts, mixer, duration, restArm, actions],
   );
 
   return <primitive object={scene} />;

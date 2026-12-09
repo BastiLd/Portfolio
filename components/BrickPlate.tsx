@@ -1,6 +1,8 @@
 "use client";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
+import { brickWallTexture } from "@/lib/bricks";
+import { SHAFT_DEPTH } from "./FallWorld";
 
 // Masse in mm, passend zu blender/scene_jump.py
 export const PITCH = 8;
@@ -11,9 +13,15 @@ export const PLATE_H = 3.2;
 export default function BrickPlate({ studs = 48 }: { studs?: number }) {
   const half = (studs * PITCH) / 2;
   const plastic = useMemo(
-    () => new THREE.MeshPhysicalMaterial({ color: "#2f7d32", roughness: 0.5, clearcoat: 0.12, clearcoatRoughness: 0.3 }),
+    () => new THREE.MeshPhysicalMaterial({ color: "#2f7d32", roughness: 0.42, clearcoat: 0.08, clearcoatRoughness: 0.35, envMapIntensity: 0.7 }),
     [],
   );
+
+  const wall = useMemo(() => {
+    const t = brickWallTexture();
+    t.repeat.set(4, SHAFT_DEPTH / 70);
+    return new THREE.MeshStandardMaterial({ map: t, roughness: 0.85, side: THREE.BackSide });
+  }, []);
 
   const plateGeo = useMemo(() => {
     const s = new THREE.Shape();
@@ -58,14 +66,9 @@ export default function BrickPlate({ studs = 48 }: { studs?: number }) {
       <instancedMesh ref={studRef} args={[undefined, undefined, positions.length]} material={plastic} castShadow receiveShadow>
         <cylinderGeometry args={[2.4, 2.4, 1.7, 24]} />
       </instancedMesh>
-      {/* Schacht: Innenwand wird nach unten schwarz */}
-      <mesh position={[0, -PLATE_H - 4000, 0]}>
-        <cylinderGeometry args={[HOLE_R, HOLE_R, 8000, 64, 1, true]} />
-        <meshStandardMaterial color="#0c0d10" roughness={0.9} side={THREE.BackSide} />
-      </mesh>
-      <mesh position={[0, -PLATE_H - 4000, 0]} rotation-x={-Math.PI / 2}>
-        <circleGeometry args={[HOLE_R + 1, 64]} />
-        <meshBasicMaterial color="#000" />
+      {/* Schacht: gemauerte Röhre, unten offen in die Tiefe */}
+      <mesh position={[0, -PLATE_H - SHAFT_DEPTH / 2, 0]} material={wall}>
+        <cylinderGeometry args={[HOLE_R, HOLE_R, SHAFT_DEPTH, 64, 1, true]} />
       </mesh>
     </group>
   );

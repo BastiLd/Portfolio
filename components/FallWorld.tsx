@@ -1,0 +1,297 @@
+"use client";
+import { Html } from "@react-three/drei";
+import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
+import { brickGeometry, mosaicCells, PROJECTS, rng } from "@/lib/bricks";
+
+// Tiefen in mm (negativ = unter der Platte)
+export const SHAFT_DEPTH = 520;
+const IDEAS_FROM = -760;
+const IDEAS_TO = -3600;
+export const PROJECT_Y = [-4300, -5500, -6700];
+export const END_Y = -7600;
+const IDEA_COUNT = 34;
+const STREAKS = 90;
+const PS = 1.8; // Projekte größer als normale Steine, damit sie im Bild wirken
+const projScale = new THREE.Vector3(PS, PS, PS);
+
+const IDEA_COLORS = ["#e5533d", "#f2b632", "#3a6fd8", "#46b35a", "#f4f1ea", "#a35bd6", "#f28c28", "#2b2f3a"];
+const IDEA_NAMES = [
+  "Idee: Spiel", "Idee: Tool", "Idee: Bot", "Idee: Shop", "Idee: Musik-App", "Idee: Plugin",
+  "Idee: Lern-App", "Idee: Dashboard", "Idee: Kurzfilm", "Idee: Wetter-App", "Idee: Mod", "Idee: Blog",
+];
+
+type Idea = {
+  pos: THREE.Vector3;
+  rot: THREE.Euler;
+  spin: THREE.Vector3;
+  vel: THREE.Vector3;
+  bricks: { off: THREE.Vector3; rotY: number; color: THREE.Color; ghost: boolean }[];
+  label?: string;
+  hit: boolean;
+};
+
+type Shard = { pos: THREE.Vector3; vel: THREE.Vector3; rot: THREE.Euler; spin: THREE.Vector3 };
+type ProjectState = { center: THREE.Vector3; shattered: boolean; shards: Shard[]; cells: ReturnType<typeof mosaicCells> };
+
+export type FallEvent = { type: "bonk" } | { type: "shatter"; title: string };
+export type FallWorldHandle = {
+  update: (fig: THREE.Vector3, dt: number, active: boolean, emit: (e: FallEvent) => void) => void;
+  reset: () => void;
+};
+
+const m4 = new THREE.Matrix4();
+const m4b = new THREE.Matrix4();
+const q = new THREE.Quaternion();
+const e = new THREE.Euler();
+const one = new THREE.Vector3(1, 1, 1);
+const tmp = new THREE.Vector3();
+
+function makeIdeas(): Idea[] {
+  const r = rng(42);
+  const ideas: Idea[] = [];
+  for (let i = 0; i < IDEA_COUNT; i++) {
+    const y = IDEAS_FROM + (IDEAS_TO - IDEAS_FROM) * (i / IDEA_COUNT) - r() * 60;
+    const a = r() * Math.PI * 2;
+    const rad = 30 + r() * 140;
+    const n = 3 + Math.floor(r() * 5);
+    const bricks: Idea["bricks"] = [];
+    for (let b = 0; b < n; b++) {
+      bricks.push({
+        off: new THREE.Vector3((Math.floor(r() * 3) - 1) * 16, Math.floor(r() * 3) * 9.6, (Math.floor(r() * 3) - 1) * 8),
+        rotY: r() < 0.5 ? 0 : Math.PI / 2,
+        color: new THREE.Color(IDEA_COLORS[Math.floor(r() * IDEA_COLORS.length)]),
+        ghost: r() < 0.4, // unfertig: Teile sind nur als Entwurf da
+      });
+    }
+    ideas.push({
+      pos: new THREE.Vector3(Math.cos(a) * rad, y, Math.sin(a) * rad),
+      rot: new THREE.Euler(r() * 6, r() * 6, r() * 6),
+      spin: new THREE.Vector3((r() - 0.5) * 0.6, (r() - 0.5) * 0.6, (r() - 0.5) * 0.6),
+      vel: new THREE.Vector3(),
+      bricks,
+      label: i % 3 === 0 ? IDEA_NAMES[(i / 3) % IDEA_NAMES.length] : undefined,
+      hit: false,
+    });
+  }
+  return ideas;
+}
+
+function makeProjects(): ProjectState[] {
+  return PROJECTS.map((p, i) => ({
+    center: new THREE.Vector3(0, PROJECT_Y[i], 0),
+    shattered: false,
+    shards: [],
+    cells: mosaicCells(p.rows),
+  }));
+}
+
+const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
+  const ideas = useRef<Idea[]>(makeIdeas());
+  const projects = useRef<ProjectState[]>(makeProjects());
+  const solid = useRef<THREE.InstancedMesh>(null);
+  const ghost = useRef<THREE.InstancedMesh>(null);
+  const proj = useRef<(THREE.InstancedMesh | null)[]>([]);
+  const labelGroups = useRef<(THREE.Group | null)[]>([]);
+  const projLabels = useRef<(THREE.Group | null)[]>([]);
+  const streaks = useRef<THREE.InstancedMesh>(null);
+  const streakPos = useRef<THREE.Vector3[]>([]);
+  const [shattered, setShattered] = useState<boolean[]>([false, false, false]);
+  const [nextLabel, setNextLabel] = useState(-1);
+
+  const brick24 = useMemo(() => brickGeometry(2, 4, 9.6), []);
+  const plate11 = useMemo(() => brickGeometry(1, 1, 3.2), []);
+  const counts = useMemo(() => {
+    let s = 0;
+    let g = 0;
+    for (const it of ideas.current) for (const b of it.bricks) b.ghost ? g++ : s++;
+    return { s, g };
+  }, []);
+  const solidMat = useMemo(() => new THREE.MeshPhysicalMaterial({ roughness: 0.4, clearcoat: 0.15, envMapIntensity: 0.8 }), []);
+  const ghostMat = useMemo(
+    () => new THREE.MeshStandardMaterial({ color: "#7fc4ff", emissive: "#2a6fd0", emissiveIntensity: 0.9, transparent: true, opacity: 0.28, depthWrite: false, wireframe: false }),
+    [],
+  );
+
+  // Farben einmalig setzen
+  useLayoutEffect(() => {
+    let si = 0;
+    for (const it of ideas.current)
+      for (const b of it.bricks) if (!b.ghost) solid.current!.setColorAt(si++, b.color);
+    solid.current!.instanceColor!.needsUpdate = true;
+    projects.current.forEach((p, i) => {
+      const mesh = proj.current[i]!;
+      p.cells.forEach((c, k) => mesh.setColorAt(k, c.color));
+      mesh.instanceColor!.needsUpdate = true;
+    });
+    const r = rng(5);
+    streakPos.current = Array.from({ length: STREAKS }, () => new THREE.Vector3((r() - 0.5) * 500, -2000 - r() * 900, (r() - 0.5) * 500));
+  }, []);
+
+  const writeIdeas = () => {
+    let si = 0;
+    let gi = 0;
+    ideas.current.forEach((it, idx) => {
+      q.setFromEuler(it.rot);
+      m4.compose(it.pos, q, one);
+      for (const b of it.bricks) {
+        e.set(0, b.rotY, 0);
+        m4b.compose(b.off, q.setFromEuler(e), one);
+        m4b.premultiply(m4);
+        if (b.ghost) ghost.current!.setMatrixAt(gi++, m4b);
+        else solid.current!.setMatrixAt(si++, m4b);
+      }
+      const lg = labelGroups.current[idx];
+      if (lg) lg.position.copy(it.pos).add(tmp.set(0, 28, 0));
+    });
+    solid.current!.instanceMatrix.needsUpdate = true;
+    ghost.current!.instanceMatrix.needsUpdate = true;
+  };
+
+  const writeProject = (i: number) => {
+    const p = projects.current[i];
+    const mesh = proj.current[i]!;
+    p.cells.forEach((c, k) => {
+      if (p.shattered) {
+        const s = p.shards[k];
+        q.setFromEuler(s.rot);
+        m4.compose(s.pos, q, projScale);
+      } else {
+        m4.compose(tmp.set(p.center.x + c.x * PS, p.center.y + c.h * 3.2 * PS, p.center.z + c.z * PS), q.identity(), projScale);
+      }
+      mesh.setMatrixAt(k, m4);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    const lg = projLabels.current[i];
+    if (lg) lg.position.set(p.center.x, p.center.y + 30, p.center.z - (PROJECTS[i].rows.length * 8 * PS) / 2 - 16);
+  };
+
+  useLayoutEffect(() => {
+    writeIdeas();
+    projects.current.forEach((_, i) => writeProject(i));
+  });
+
+  useImperativeHandle(ref, () => ({
+    reset: () => {
+      ideas.current = makeIdeas();
+      projects.current = makeProjects();
+      setShattered([false, false, false]);
+      writeIdeas();
+      projects.current.forEach((_, i) => writeProject(i));
+    },
+    update: (fig, dt, active, emit) => {
+      // Trümmer: langsam treiben, bei Berührung wegschleudern
+      for (const it of ideas.current) {
+        it.rot.x += it.spin.x * dt;
+        it.rot.y += it.spin.y * dt;
+        it.rot.z += it.spin.z * dt;
+        if (it.hit) it.pos.addScaledVector(it.vel, dt);
+        else if (active && it.pos.distanceTo(fig) < 38) {
+          it.hit = true;
+          it.vel.subVectors(it.pos, fig).setY(0).normalize().multiplyScalar(160).add(tmp.set(0, 140, 0));
+          it.spin.multiplyScalar(8);
+          emit({ type: "bonk" });
+        }
+      }
+      writeIdeas();
+      // Projekte: kommen unter die Figur, zerfallen kurz vor der Berührung
+      projects.current.forEach((p, i) => {
+        if (!p.shattered) {
+          const dy = fig.y - p.center.y;
+          if (dy < 1200 && dy > 0) {
+            const k = 1 - Math.exp(-dt * 1.5);
+            p.center.x += (fig.x - p.center.x) * k;
+            p.center.z += (fig.z - p.center.z) * k;
+          }
+          if (active && dy < 90) {
+            p.shattered = true;
+            const r = rng(100 + i);
+            p.shards = p.cells.map((c) => {
+              const out = new THREE.Vector3(c.x, 0, c.z);
+              const len = out.length() || 1;
+              out.multiplyScalar(1 / len);
+              return {
+                pos: new THREE.Vector3(p.center.x + c.x * PS, p.center.y + c.h * 3.2 * PS, p.center.z + c.z * PS),
+                vel: out.multiplyScalar(120 + r() * 240 + len * 1.5).add(new THREE.Vector3(0, 40 + r() * 160, 0)),
+                rot: new THREE.Euler(),
+                spin: new THREE.Vector3((r() - 0.5) * 14, (r() - 0.5) * 14, (r() - 0.5) * 14),
+              };
+            });
+            setShattered((s) => s.map((v, j) => (j === i ? true : v)));
+            emit({ type: "shatter", title: PROJECTS[i].title });
+          }
+        } else {
+          for (const s of p.shards) {
+            s.pos.addScaledVector(s.vel, dt);
+            s.vel.multiplyScalar(1 - dt * 0.6);
+            s.rot.x += s.spin.x * dt;
+            s.rot.y += s.spin.y * dt;
+            s.rot.z += s.spin.z * dt;
+          }
+        }
+        writeProject(i);
+      });
+      // Nur das nächste Projekt bekommt sein Schild, solange es noch nicht zu nah ist
+      let nl = -1;
+      projects.current.forEach((p, i) => {
+        const dy = fig.y - p.center.y;
+        if (nl === -1 && !p.shattered && dy > 260 && dy < 1500) nl = i;
+      });
+      if (nl !== nextLabel) setNextLabel(nl);
+      // Fahrtwind-Streifen: stehen in der Welt, die Figur fällt an ihnen vorbei
+      const sm = streaks.current!;
+      streakPos.current.forEach((s, i) => {
+        if (s.y > fig.y + 220) {
+          const a = Math.random() * Math.PI * 2;
+          const rad = 50 + Math.random() * 260;
+          s.set(fig.x + Math.cos(a) * rad, fig.y - 300 - Math.random() * 700, fig.z + Math.sin(a) * rad);
+        }
+        m4.makeTranslation(s.x, s.y, s.z);
+        sm.setMatrixAt(i, m4);
+      });
+      sm.instanceMatrix.needsUpdate = true;
+      sm.visible = active && fig.y < -SHAFT_DEPTH;
+    },
+  }));
+
+  return (
+    <group>
+      <instancedMesh ref={solid} args={[brick24, solidMat, counts.s]} frustumCulled={false} />
+      <instancedMesh ref={ghost} args={[brick24, ghostMat, counts.g]} frustumCulled={false} />
+      {ideas.current.map((it, i) =>
+        it.label ? (
+          <group key={i} ref={(g) => { labelGroups.current[i] = g; }}>
+            <Html center distanceFactor={520} zIndexRange={[10, 0]}>
+              <div className="tag tag-idea">{it.label}</div>
+            </Html>
+          </group>
+        ) : null,
+      )}
+      {PROJECTS.map((p, i) => (
+        <group key={p.key}>
+          <instancedMesh
+            ref={(m) => { proj.current[i] = m; }}
+            args={[plate11, solidMat, projects.current[i].cells.length]}
+            frustumCulled={false}
+          />
+          {!shattered[i] && nextLabel === i && (
+            <group ref={(g) => { projLabels.current[i] = g; }}>
+              <Html center distanceFactor={900} zIndexRange={[10, 0]}>
+                <div className="tag tag-project">
+                  <b>{p.title}</b>
+                  <span>{p.subtitle}</span>
+                </div>
+              </Html>
+            </group>
+          )}
+        </group>
+      ))}
+      <instancedMesh ref={streaks} args={[undefined, undefined, STREAKS]} frustumCulled={false} visible={false}>
+        <boxGeometry args={[0.35, 60, 0.35]} />
+        <meshBasicMaterial color="#cfe3ff" transparent opacity={0.35} depthWrite={false} blending={THREE.AdditiveBlending} />
+      </instancedMesh>
+    </group>
+  );
+});
+
+export default FallWorld;

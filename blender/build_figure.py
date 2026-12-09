@@ -44,6 +44,7 @@ def materials():
         "skin": plastic("M_skin", None, (0.66, 0.36, 0.2)),
         "pants": plastic("M_pants", "pants.png"),
         "shoe": plastic("M_shoe", "shoe.png"),
+        "hair": plastic("M_hair", "hair.png", rough=0.4),
     }
 
 
@@ -196,8 +197,9 @@ def make_arm(M, side, parent):
                               + (-p0 + 3 * p1 - 3 * p2 + p3) * t ** 3))
     pts.append(P[-1])
     n = len(pts)
-    radii = [2.45 - 0.45 * (i / (n - 1)) for i in range(n)]
-    radii[0] = 1.9
+    prof = [2.3, 2.6, 2.6, 2.5, 2.35, 2.2, 2.05, 1.95, 1.9]
+    radii = [prof[min(int(i / (n - 1) * 8), 8)] for i in range(n)]
+    radii[0] = 2.0
     tube_along(bm, pts, radii)
     bm.normal_update()
     uvl = bm.loops.layers.uv.new()
@@ -228,8 +230,8 @@ def make_hand(M, side, arm, wrist, direction):
     bm.faces.new(rings[0][::-1])
     bm.faces.new(rings[-1])
     # Handgelenk-Zapfen (zeigt zum Arm, +Y lokal = zum Arm hin nach Rotation)
-    bmesh.ops.create_cone(bm, cap_ends=True, segments=18, radius1=1.45, radius2=1.45, depth=2.2,
-                          matrix=Matrix.Translation((0, 0, 3.4)))
+    bmesh.ops.create_cone(bm, cap_ends=True, segments=18, radius1=1.7, radius2=1.7, depth=3.2,
+                          matrix=Matrix.Translation((0, 0, 3.9)))
     bm.normal_update()
     uvl = bm.loops.layers.uv.new()
     box_uv(bm, uvl, lambda f, co, ax: ((co.x + co.y) / 10, co.z / 10))
@@ -252,9 +254,6 @@ def make_head(M, parent):
     bmesh.ops.create_cone(bm, cap_ends=True, segments=segs, radius1=r, radius2=r, depth=h,
                           matrix=Matrix.Translation((0, 0, h / 2 + 0.3)))
     n_head = len(bm.faces)
-    # Noppe oben
-    bmesh.ops.create_cone(bm, cap_ends=True, segments=32, radius1=3.0, radius2=3.0, depth=1.8,
-                          matrix=Matrix.Translation((0, 0, h + 0.3 + 0.8)))
     uvl = bm.loops.layers.uv.new()
     for i, f in enumerate(bm.faces):
         top = f.normal.z > 0.5
@@ -284,6 +283,69 @@ def make_head(M, parent):
     return ob
 
 
+def make_hair(M, head):
+    """Voxel-Haarteil im Pixel-Look: einzelne, leicht gefaste Wuerfel."""
+    vs, top, r0 = 1.0, 8.9, 4.9
+    bm = bmesh.new()
+    uvl = bm.loops.layers.uv.new()
+    import random
+    rnd = random.Random(3)
+    n = 0
+    rng = range(-7, 7)
+    for i in rng:
+        for j in rng:
+            for k in range(0, 9):
+                c = Vector(((i + 0.5) * vs, (j + 0.5) * vs, top + 0.35 - (k - 0.5) * vs))
+                rr = math.hypot(c.x, c.y)
+                if k == 0:                      # Deckel ueber dem Kopf
+                    ok = rr <= r0 + 0.55
+                else:                           # Schale um den Kopf
+                    front = c.y < -2.2 and abs(c.x) < 3.6
+                    side = c.y < -0.5 and not front
+                    zmin = 6.4 if front else (5.6 if side else 3.4)
+                    ok = r0 - 0.05 <= rr <= r0 + 0.95 and c.z >= zmin
+                    if front and (k > 2 or (k == 2 and abs(c.x) < 1.2)):
+                        ok = False              # Fransen: aussen zwei Reihen, Mitte eine
+                if not ok:
+                    continue
+                g = bmesh.ops.create_cube(bm, size=vs * 0.96, matrix=Matrix.Translation(c))
+                verts = g["verts"]
+                edges = list({e for v in verts for e in v.link_edges})
+                bmesh.ops.bevel(bm, geom=verts + edges, offset=0.1, segments=1, affect="EDGES")
+                px = (rnd.randrange(8) + 0.5) / 8, (rnd.randrange(8) + 0.5) / 8
+                n += 1
+    for f in bm.faces:
+        for lp in f.loops:
+            lp[uvl].uv = (0.0, 0.0)
+    # Farbe pro Wuerfel: verbundene Teile finden und UV auf einen Pixel setzen
+    seen = set()
+    for f in bm.faces:
+        if f.index in seen:
+            continue
+    bm.faces.ensure_lookup_table()
+    visited = set()
+    for f in bm.faces:
+        if f in visited:
+            continue
+        stack, island = [f], []
+        while stack:
+            x = stack.pop()
+            if x in visited:
+                continue
+            visited.add(x)
+            island.append(x)
+            for e in x.edges:
+                stack.extend(e.link_faces)
+        px = ((rnd.randrange(8) + 0.5) / 8, (rnd.randrange(8) + 0.5) / 8)
+        for x in island:
+            for lp in x.loops:
+                lp[uvl].uv = px
+    ob = new_obj("hair", bm, [M["hair"]], head)
+    for p in ob.data.polygons:
+        p.use_smooth = False
+    return ob
+
+
 def build():
     """Erzeugt die Figur, gibt dict der Teile zurueck (root = 'fig')."""
     M = materials()
@@ -298,6 +360,7 @@ def build():
         parts[f"arm_{key}"] = arm
         parts[f"hand_{key}"] = make_hand(M, s, arm, wrist, d)
     parts["head"] = make_head(M, parts["torso"])
+    parts["hair"] = make_hair(M, parts["head"])
     return parts
 
 

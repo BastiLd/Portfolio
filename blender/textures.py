@@ -31,6 +31,8 @@ PAL = {
     "p": (50, 52, 124),    # Hose Schatten
     "G": (88, 88, 96),     # Schuh
     "g": (70, 70, 78),
+    "k": (58, 28, 26),     # Mundinneres
+    "R": (118, 76, 46),    # Haar hell (Strähnen)
 }
 
 
@@ -90,6 +92,20 @@ top = ["HHHhHHHH", "HhHHHHHH", "HHHHHhHH", "HHHHHHHH",
 head_rows = band + [t + "H" * 24 for t in top]
 grid_to_img(head_rows, 32).save(OUT / "head.png")
 
+# Gesichtsausdruecke: nur das Gesicht (8x8 vorne) wird ausgetauscht
+EXPR = {
+    "surprised": ["HHHHHHHH", "HHhHHHhH", "HSSSSSSH", "SWWSSWWS", "SWESSEWS", "SSSNNSSS", "SSBkkBSS", "SSBkkBSS"],
+    "happy":     ["HHHHHHHH", "HHhHHHhH", "HSSSSSSH", "SSSSSSSS", "SWESSEWS", "SSSNNSSS", "SBkWWkBS", "SSBkkBSS"],
+}
+for name, f in EXPR.items():
+    rows = [back[y][4:] + side_r[y] + f[y] + side_l[y] + back[y][:4] for y in range(8)]
+    rows += [t + "H" * 24 for t in top]
+    grid_to_img(rows, 32).save(OUT / f"head_{name}.png")
+
+# Haarfarbe pro Voxel: 8x8 Palette, jeder Haar-Wuerfel nimmt ein Pixel daraus
+hair = ["".join(rng.choice("HHHHHhhhR") for _ in range(8)) for _ in range(8)]
+grid_to_img(hair, 32, 4).save(OUT / "hair.png")
+
 # --- Torso: 16x16 Vorder- und Rueckseite nebeneinander (32x16).
 front = []
 for y in range(16):
@@ -102,7 +118,7 @@ for y in range(16):
             ch = "S"
         elif y >= 14:
             ch = "t"          # Saum
-        elif x in (0, 15):
+        elif x in (0, 15) or (x in (4, 11) and 5 <= y <= 12 and rng.random() < 0.6):
             ch = "t"
         elif rng.random() < 0.08:
             ch = "t"

@@ -1,5 +1,35 @@
-html, body { margin: 0; height: 100%; background: #0b0b0d; color: #f4f1ea; font-family: ui-sans-serif, system-ui, sans-serif; }
-main { position: fixed; inset: 0; }
-.overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; pointer-events: none; transition: opacity .6s; }
-.overlay button { pointer-events: auto; font: inherit; font-weight: 600; padding: .7rem 1.4rem; border-radius: 999px; border: 0; background: #f4f1ea; color: #111; cursor: pointer; }
-.hint { position: absolute; left: 1rem; bottom: 1rem; font-size: .8rem; opacity: .6; }
+html, body { margin: 0; height: 100%; background: #07080d; color: #f4f1ea; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+main { position: fixed; inset: 0; touch-action: none; }
+button { font: inherit; font-weight: 650; letter-spacing: .02em; padding: .8rem 1.6rem; border-radius: 999px; border: 0; background: #f4f1ea; color: #111; cursor: pointer; transition: transform .2s; }
+button:hover { transform: scale(1.04); }
+
+/* Kino-Balken */
+.bars i { position: fixed; left: 0; right: 0; height: 0; background: #000; transition: height 1.6s cubic-bezier(.6,0,.2,1); z-index: 5; pointer-events: none; }
+.bars i:first-child { top: 0; } .bars i:last-child { bottom: 0; }
+.bars.on i { height: 9vh; }
+
+.title { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .9rem; z-index: 10;
+  background: radial-gradient(ellipse at center, rgba(0,0,0,.15), rgba(0,0,0,.65)); animation: fade 1.2s both; }
+.title h1 { font-size: clamp(3rem, 10vw, 7.5rem); margin: 0; letter-spacing: -.04em; font-weight: 800; text-shadow: 0 6px 40px rgba(0,0,0,.4); }
+.title p { margin: 0 0 1rem; opacity: .85; font-size: 1.1rem; }
+.title small { opacity: .55; }
+
+.chapter { position: fixed; left: 50%; bottom: 13vh; transform: translateX(-50%); z-index: 6; letter-spacing: .35em; text-transform: uppercase; font-size: .8rem; opacity: 0; animation: chapter 4s 1s both; }
+.hint-fall { position: fixed; left: 50%; bottom: 12vh; transform: translateX(-50%); z-index: 6; font-size: .85rem; opacity: 0; animation: chapter 5s .5s both; }
+.flash { position: fixed; left: 50%; top: 14vh; transform: translateX(-50%); z-index: 6; font-weight: 800; font-size: clamp(1.4rem, 4vw, 2.6rem); letter-spacing: -.02em; animation: pop 1.6s both; text-shadow: 0 4px 30px rgba(0,0,0,.6); }
+
+.end { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .6rem; background: #f6f1e7; color: #1a1a1a; opacity: 0; pointer-events: none; transition: opacity 1.4s; z-index: 8; }
+.end.on { opacity: 1; pointer-events: auto; }
+.end h2 { font-size: clamp(2rem, 6vw, 4rem); margin: 0 0 1.2rem; letter-spacing: -.03em; }
+.end .kicker { letter-spacing: .3em; text-transform: uppercase; font-size: .75rem; opacity: .6; margin: 0; }
+.end button { background: #1a1a1a; color: #f6f1e7; }
+
+/* Beschriftungen in der 3D-Welt */
+.tag { white-space: nowrap; pointer-events: none; user-select: none; }
+.tag-idea { font-size: 11px; padding: 3px 8px; border-radius: 999px; background: rgba(120,180,255,.18); border: 1px dashed rgba(160,205,255,.7); color: #d7e9ff; }
+.tag-project { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 14px; border-radius: 12px; background: rgba(10,12,28,.65); border: 1px solid rgba(255,255,255,.25); backdrop-filter: blur(6px); }
+.tag-project b { font-size: 18px; } .tag-project span { font-size: 11px; opacity: .75; }
+
+@keyframes fade { from { opacity: 0 } }
+@keyframes chapter { 0% { opacity: 0 } 20%, 75% { opacity: .85 } 100% { opacity: 0 } }
+@keyframes pop { 0% { opacity: 0; transform: translateX(-50%) scale(.8) } 15%, 70% { opacity: 1; transform: translateX(-50%) scale(1) } 100% { opacity: 0; transform: translateX(-50%) scale(1.1) } }
