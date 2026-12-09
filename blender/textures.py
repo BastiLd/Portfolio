@@ -1,0 +1,126 @@
+"""Zeichnet alle Texturen der Figur selbst, Pixel fuer Pixel.
+
+Skin-Layout (austauschbar): jede Textur ist ein kleines Pixel-Raster,
+das per Nearest-Neighbour hochskaliert wird, damit die Pixel scharf bleiben.
+Aufruf: python3 textures.py <ausgabeordner>
+"""
+import random
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "textures")
+OUT.mkdir(parents=True, exist_ok=True)
+rng = random.Random(7)
+
+# Palette der eigenen Figur ("Pixel-Bergmann", Steve-Look, eigene Zeichnung)
+PAL = {
+    "H": (92, 58, 34),     # Haar kastanienbraun
+    "h": (74, 46, 27),     # Haar dunkel
+    "S": (214, 160, 120),  # Haut
+    "s": (190, 136, 98),   # Haut Schatten
+    "N": (168, 112, 78),   # Nase
+    "W": (246, 244, 238),  # Augenweiss
+    "E": (66, 122, 76),    # Iris gruen
+    "B": (104, 66, 40),    # Bart / Mund
+    "M": (122, 70, 52),    # Mund
+    "T": (40, 160, 168),   # Shirt tuerkis
+    "t": (30, 130, 138),   # Shirt Schatten
+    "P": (62, 64, 150),    # Hose blau
+    "p": (50, 52, 124),    # Hose Schatten
+    "G": (88, 88, 96),     # Schuh
+    "g": (70, 70, 78),
+}
+
+
+def jitter(c, amt=6):
+    d = rng.randint(-amt, amt)
+    return tuple(max(0, min(255, v + d)) for v in c)
+
+
+def grid_to_img(rows, scale, amt=6):
+    h, w = len(rows), len(rows[0])
+    im = Image.new("RGB", (w, h))
+    for y, row in enumerate(rows):
+        for x, ch in enumerate(row):
+            im.putpixel((x, y), jitter(PAL[ch], amt))
+    return im.resize((w * scale, h * scale), Image.NEAREST)
+
+
+# --- Kopf: 32x16. Zeilen 0-7 = Rundum-Band (Gesicht vorne mittig),
+# Zeilen 8-15 Spalten 0-7 = Oberseite (Haar).
+face = [
+    "HHHHHHHH",
+    "HHhHHHhH",
+    "HSSSSSSH",
+    "SSSSSSSS",
+    "SWESSEWS",
+    "SSSNNSSS",
+    "SSBMMBSS",
+    "SSBBBBSS",
+]
+side_l = [  # linke Kopfseite (vom Betrachter rechts)
+    "HHHHHHHH",
+    "HHHHHHHH",
+    "HHHHHSSS",
+    "HHHHSSSS",
+    "HHHSSSSs",
+    "HHHSSSSs",
+    "HHHSSSsB",
+    "HHHSSSsB",
+]
+side_r = [r[::-1] for r in side_l]
+back = [
+    "HHHHHHHH",
+    "HHHhHHHH",
+    "HHHHHHhH",
+    "HhHHHHHH",
+    "HHHHHhHH",
+    "HHhHHHHH",
+    "HHHHHHHH",
+    "hHHHHHHh",
+]
+# Band: u=0 ist hinten-Mitte -> [halbe Rueckseite | rechte Seite | Gesicht | linke Seite | halbe Rueckseite]
+band = []
+for y in range(8):
+    band.append(back[y][4:] + side_r[y] + face[y] + side_l[y] + back[y][:4])
+top = ["HHHhHHHH", "HhHHHHHH", "HHHHHhHH", "HHHHHHHH",
+       "HHhHHHHH", "HHHHHHhH", "HHHHHHHH", "HhHHHHHH"]
+head_rows = band + [t + "H" * 24 for t in top]
+grid_to_img(head_rows, 32).save(OUT / "head.png")
+
+# --- Torso: 16x16 Vorder- und Rueckseite nebeneinander (32x16).
+front = []
+for y in range(16):
+    row = ""
+    for x in range(16):
+        ch = "T"
+        if y < 2 and 6 <= x <= 9:
+            ch = "S"          # Ausschnitt
+        elif y == 2 and 7 <= x <= 8:
+            ch = "S"
+        elif y >= 14:
+            ch = "t"          # Saum
+        elif x in (0, 15):
+            ch = "t"
+        elif rng.random() < 0.08:
+            ch = "t"
+        row += ch
+    front.append(row)
+backt = []
+for y in range(16):
+    backt.append("".join("t" if (y >= 14 or rng.random() < 0.08) else "T" for _ in range(16)))
+torso_rows = [front[y] + backt[y] for y in range(16)]
+grid_to_img(torso_rows, 32).save(OUT / "torso.png")
+
+# --- Aermel / Haut / Hose / Schuh: kleine kachelbare Pixelflaechen
+def tile(main, dark, p=0.12, n=8):
+    return ["".join(dark if rng.random() < p else main for _ in range(n)) for _ in range(n)]
+
+grid_to_img(tile("T", "t"), 32).save(OUT / "sleeve.png")
+grid_to_img(tile("S", "s", 0.06), 32).save(OUT / "skin.png")
+pants = tile("P", "p", 0.1)
+grid_to_img(pants, 32).save(OUT / "pants.png")
+grid_to_img(tile("G", "g", 0.2), 32).save(OUT / "shoe.png")
+print("ok", sorted(p.name for p in OUT.iterdir()))

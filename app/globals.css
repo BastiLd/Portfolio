@@ -1,0 +1,5 @@
+html, body { margin: 0; height: 100%; background: #0b0b0d; color: #f4f1ea; font-family: ui-sans-serif, system-ui, sans-serif; }
+main { position: fixed; inset: 0; }
+.overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1rem; pointer-events: none; transition: opacity .6s; }
+.overlay button { pointer-events: auto; font: inherit; font-weight: 600; padding: .7rem 1.4rem; border-radius: 999px; border: 0; background: #f4f1ea; color: #111; cursor: pointer; }
+.hint { position: absolute; left: 1rem; bottom: 1rem; font-size: .8rem; opacity: .6; }
