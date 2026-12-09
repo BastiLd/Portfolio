@@ -16,7 +16,7 @@ bf.setup_studio(420, 16)
 for ob in list(bpy.data.objects):
     if ob.name.startswith("Plane"):
         bpy.data.objects.remove(ob)
-cams = {"side": ((150, -10, 70), (0, 25, 8)), "top": ((60, -70, 150), (0, 5, -10)),
+cams = {"side": ((170, -10, 80), (0, 25, 0)), "top": ((60, -70, 150), (0, 5, -10)),
         "front": ((0, -120, 60), (0, 30, 15))}
 loc, tgt = cams[cam]
 bpy.context.scene.camera = bf.camera(loc, tgt, 50)

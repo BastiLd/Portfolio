@@ -6,7 +6,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { AudioEngine } from "@/lib/audio";
-import BrickPlate from "./BrickPlate";
+import BrickPlate, { HOLE_R } from "./BrickPlate";
 import FallWorld, { END_Y, SHAFT_DEPTH, type FallEvent, type FallWorldHandle } from "./FallWorld";
 import Figure, { type Expression, type FigureHandle } from "./Figure";
 
@@ -41,12 +41,18 @@ type Sim = {
   riser: boolean;
   musicFall: boolean;
   fallen: boolean;
+  dive: THREE.Quaternion;
 };
 
 const v = new THREE.Vector3();
 const camGoal = new THREE.Vector3();
 const lookGoal = new THREE.Vector3();
 const qGoal = new THREE.Quaternion();
+const qMix = new THREE.Quaternion();
+const qYaw = new THREE.Quaternion();
+const UP = new THREE.Vector3(0, 1, 0);
+const box = new THREE.Box3();
+export const clipMax = { value: 0 };
 const eTmp = new THREE.Euler();
 const ease = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
 
@@ -146,6 +152,7 @@ function World({
       riser: false,
       musicFall: false,
       fallen: false,
+      dive: new THREE.Quaternion(),
     };
     fig.current?.play(0);
     fig.current?.setExpression("neutral");
@@ -247,26 +254,36 @@ function World({
         audio.current?.setSection("fall");
       }
       if (at < T_EDGE) {
-        camGoal.set(v.x + 70, v.y + 24, v.z + 34);
-        lookGoal.set(v.x, v.y + 20, v.z + 8);
+        camGoal.set(v.x + 92, v.y + 30, v.z + 46);
+        lookGoal.set(v.x, v.y + 17, v.z + 10);
       } else if (at < T_TAKEOFF) {
         camGoal.set(v.x + 70, v.y + 95, v.z - 135);
         lookGoal.set(v.x * 0.5, v.y + 6, v.z * 0.5);
       } else {
-        camGoal.set(v.x * 0.3, v.y + 110, v.z * 0.3 + 40);
+        camGoal.set(v.x * 0.3, v.y + 85, v.z * 0.3 + 30);
         lookGoal.set(v.x, v.y - 20, v.z);
       }
-      const k = 1 - Math.exp(-dt * (at < T_TAKEOFF ? 3 : 5));
+      const k = 1 - Math.exp(-dt * (at < T_TAKEOFF ? 3 : 7));
       camera.position.lerp(camGoal, k);
       look.current.lerp(lookGoal, k);
       if (v.y < HANDOFF_Y && at > T_TAKEOFF) {
         // Übergabe an die Fallsteuerung, Geschwindigkeit aus dem Blender-Wurf übernehmen
+        // Wichtig: Beim Stoppen setzt three.js alle Teile auf die Ausgangspose zurück.
+        // Deshalb die aktuelle Pose vorher sichern und danach wieder setzen, sonst springt die Figur.
+        const saved = (["fig", "head", "torso", "arm_L", "arm_R", "hand_L", "hand_R", "leg_L", "leg_R"] as const).map(
+          (n) => [P[n], P[n].position.clone(), P[n].quaternion.clone()] as const,
+        );
         h.release();
         h.mixer.stopAllAction();
+        for (const [o, p, q] of saved) {
+          o.position.copy(p);
+          o.quaternion.copy(q);
+        }
         s.phase = "fall";
         s.t = 0;
         s.pos.copy(P.fig.position);
         s.vel.set(0, -200, 0);
+        s.dive.copy(P.fig.quaternion);
         setExpr(s, "surprised", 1.4);
         onUi({ phase: "fall", hint: true });
       }
@@ -295,29 +312,42 @@ function World({
       P.fig.position.copy(s.pos);
       // Pose: auf dem Rücken, Gesicht zur Kamera, Arme und Beine rudern
       const t = s.t;
+      // In der Röhre: senkrechter Kopfsprung (passt sicher durch). Danach dreht sie sich auf den Rücken.
+      const lie = ease((-s.pos.y - SHAFT_DEPTH + 20) / 260);
       eTmp.set(-Math.PI / 2 + Math.sin(t * 2.1) * 0.12 + s.vel.z * 0.0025, Math.sin(t * 0.8) * 0.25, -s.vel.x * 0.004);
       qGoal.setFromEuler(eTmp);
-      P.fig.quaternion.slerp(qGoal, 1 - Math.exp(-dt * 3));
-      P.arm_L.rotation.set(h.restArm.L.x - 2.3 + Math.sin(t * 7) * 0.35, h.restArm.L.y - 0.5, h.restArm.L.z);
-      P.arm_R.rotation.set(h.restArm.R.x - 2.3 + Math.sin(t * 7 + 1.7) * 0.35, h.restArm.R.y + 0.5, h.restArm.R.z);
-      P.leg_L.rotation.x = Math.sin(t * 5.5) * 0.4;
-      P.leg_R.rotation.x = -Math.sin(t * 5.5) * 0.4;
+      qMix.slerpQuaternions(s.dive, qGoal, lie);
+      // In der Röhre dreht sie sich langsam um die eigene Achse (Schraube)
+      qYaw.setFromAxisAngle(UP, s.t * 2.2 * (1 - lie));
+      qMix.premultiply(qYaw);
+      P.fig.quaternion.slerp(qMix, 1 - Math.exp(-dt * (lie > 0 && lie < 1 ? 4 : 8)));
+      const flail = lie;
+      P.arm_L.rotation.set(h.restArm.L.x + THREE.MathUtils.lerp(-3.0, -2.3 + Math.sin(t * 7) * 0.35, flail), h.restArm.L.y - 0.5 * flail, h.restArm.L.z);
+      P.arm_R.rotation.set(h.restArm.R.x + THREE.MathUtils.lerp(-3.0, -2.3 + Math.sin(t * 7 + 1.7) * 0.35, flail), h.restArm.R.y + 0.5 * flail, h.restArm.R.z);
+      P.leg_L.rotation.x = Math.sin(t * 5.5) * 0.4 * flail + 0.1 * (1 - flail);
+      P.leg_R.rotation.x = -Math.sin(t * 5.5) * 0.4 * flail - 0.1 * (1 - flail);
       P.head.rotation.set(-0.25 + Math.sin(t * 1.3) * 0.08, Math.sin(t * 0.9) * 0.2, 0);
       if (s.t > 1.6) setExpr(s, "happy");
       audio.current?.setWind(Math.min(1, -s.vel.y / V_MAX));
       // Kamera: über der Figur, leicht Richtung Füße, mit Atem und Wackeln
       const shake = Math.min(1, -s.vel.y / V_MAX);
-      camGoal.set(s.pos.x * 0.6, s.pos.y + 120, s.pos.z * 0.6 + 62);
+      // In der Röhre dicht dran, draußen weiter weg und schräg
+      camGoal.set(
+        THREE.MathUtils.lerp(0, s.pos.x * 0.6, lie),
+        s.pos.y + THREE.MathUtils.lerp(70, 120, lie),
+        THREE.MathUtils.lerp(16, s.pos.z * 0.6 + 62, lie),
+      );
       camGoal.x += Math.sin(s.total * 13) * 0.8 * shake;
       camGoal.z += Math.cos(s.total * 11) * 0.8 * shake;
       lookGoal.set(s.pos.x, s.pos.y - 70, s.pos.z - 12);
-      const k = 1 - Math.exp(-dt * 6);
+      const k = 1 - Math.exp(-dt * (s.t < 1 ? 9 : 6));
       camera.position.lerp(camGoal, k);
       look.current.lerp(lookGoal, k);
       // Kamera in der Röhre halten
       if (camera.position.y < 0 && camera.position.y > -SHAFT_DEPTH - 80) {
         const r = Math.hypot(camera.position.x, camera.position.z);
-        if (r > 14) camera.position.setX((camera.position.x / r) * 14).setZ((camera.position.z / r) * 14);
+        const maxR = HOLE_R - 10;
+        if (r > maxR) camera.position.setX((camera.position.x / r) * maxR).setZ((camera.position.z / r) * maxR);
       }
       if (s.pos.y < END_Y && !s.fallen) {
         s.fallen = true;
@@ -333,6 +363,22 @@ function World({
       look.current.y -= 300 * dt;
     }
 
+    if (shot !== null && v.y > -SHAFT_DEPTH - 60 && ((s.phase === "walk" && h.mixer.time > T_TAKEOFF) || s.phase === "fall")) {
+      // Prüfmodus: jeder Eckpunkt der Figur unterhalb der Plattenkante muss im Loch liegen
+      let worst = 0;
+      P.fig.updateWorldMatrix(true, true);
+      P.fig.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        box.setFromObject(m);
+        let w = 0;
+        for (const x of [box.min.x, box.max.x]) for (const z of [box.min.z, box.max.z]) if (box.min.y < -1) w = Math.max(w, Math.hypot(x, z));
+        if (w > HOLE_R) console.warn(`CLIPPART ${m.name} t=${s.total.toFixed(2)} ph=${s.phase} pos=${v.x.toFixed(0)},${v.y.toFixed(0)},${v.z.toFixed(0)} box=${box.min.toArray().map((n) => n.toFixed(0))}/${box.max.toArray().map((n) => n.toFixed(0))}`);
+        worst = Math.max(worst, w);
+      });
+      if (worst > HOLE_R) console.warn(`CLIP t=${s.total.toFixed(2)} r=${worst.toFixed(1)}`);
+      clipMax.value = Math.max(clipMax.value, worst);
+    }
     P.fig.getWorldPosition(v);
     fall.current?.update(v, dt, s.phase === "fall", onFallEvent);
     camera.lookAt(look.current);
@@ -376,6 +422,7 @@ function World({
       // Prüfmodus: deterministisch bis zum gewünschten Zeitpunkt vorspulen und einfrieren
       sim.current.phase = "intro";
       for (let t = 0; t < shot; t += 1 / 30) step(1 / 30);
+      console.warn(`CLIPMAX ${clipMax.value.toFixed(1)} (Loch ${HOLE_R})`);
       frozen.current = true;
       return;
     }

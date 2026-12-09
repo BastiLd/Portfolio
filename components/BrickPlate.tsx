@@ -6,7 +6,7 @@ import { SHAFT_DEPTH } from "./FallWorld";
 
 // Masse in mm, passend zu blender/scene_jump.py
 export const PITCH = 8;
-export const HOLE_R = 24;
+export const HOLE_R = 34;
 export const PLATE_H = 3.2;
 
 /** Grüne Bauplatte mit rundem Loch in der Mitte und dunklem Schacht darunter. */

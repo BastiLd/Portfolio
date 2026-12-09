@@ -13,10 +13,10 @@ import build_figure as bf  # noqa: E402
 
 FPS = 24
 PITCH = 8.0
-HOLE_R = 24.0
+HOLE_R = 34.0
 PLATE_H = 3.2
 WALK_START_Y = 72.0
-EDGE_Y = HOLE_R + 5.0
+EDGE_Y = HOLE_R + 4.0
 F_WALK_END = 56     # Ankunft an der Kante
 F_CROUCH = 66       # Ausholen
 F_TAKEOFF = 72
@@ -128,15 +128,15 @@ def pose_at(f):
                     legR=math.radians(-12) * k, armL=back, armR=back, head=(math.radians(18) * k, 0, 0), lean=0)
     # --- Flug: Bogen nach vorne-oben, dann in den Schacht
     t = (f - F_TAKEOFF) / FPS
-    vy, vz, g = -58.0, 80.0, 420.0
+    vy, vz, g = -66.0, 85.0, 420.0
     y = EDGE_Y - 1.0 + vy * t
     z = 1.5 + vz * t - 0.5 * g * t * t
     # nicht seitlich durch die Lochwand: ab Lochrand Richtung Mitte einfangen
-    y = max(y, -4.0)
-    tilt = math.radians(10) + min(math.radians(150), t * math.radians(170))   # kippt kopfueber
-    flail = math.sin(t * 18) * math.radians(20)
-    return dict(pos=(0, y, z), rot=(tilt, 0, math.sin(t * 5) * 0.4), legL=math.radians(25) + flail,
-                legR=math.radians(-15) - flail, armL=math.radians(-160) + flail, armR=math.radians(-150) - flail,
+    y = max(y, 3.0)
+    tilt = math.radians(10) + min(math.radians(170), t * math.radians(330))   # Kopfsprung: senkrecht ins Loch
+    flail = math.sin(t * 18) * math.radians(6)
+    return dict(pos=(0, y, z), rot=(tilt, 0, math.sin(t * 5) * 0.15), legL=math.radians(8) + flail,
+                legR=math.radians(-8) - flail, armL=math.radians(-172) + flail, armR=math.radians(-172) - flail,
                 head=(math.radians(-15), 0, 0), lean=0)
 
 

@@ -4,9 +4,9 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 export const PITCH = 8;
 
 /** Klemmbaustein-Geometrie: w x d Noppen, Höhe h (3.2 = Platte, 9.6 = Stein). Ursprung in der Mitte. */
-export function brickGeometry(w: number, d: number, h: number, studs = true) {
+export function brickGeometry(w: number, d: number, h: number, studs = true, gap = 0.2) {
   const parts: THREE.BufferGeometry[] = [];
-  const body = new THREE.BoxGeometry(w * PITCH - 0.2, h, d * PITCH - 0.2);
+  const body = new THREE.BoxGeometry(w * PITCH - gap, h, d * PITCH - gap);
   parts.push(body);
   if (studs)
     for (let i = 0; i < w; i++)
@@ -15,9 +15,8 @@ export function brickGeometry(w: number, d: number, h: number, studs = true) {
         s.translate((i - (w - 1) / 2) * PITCH, h / 2 + 0.85, (j - (d - 1) / 2) * PITCH);
         parts.push(s);
       }
-  const g = mergeGeometries(parts.map((p) => p.toNonIndexed()))!;
-  g.computeVertexNormals();
-  return g;
+  // Normalen der Einzelteile behalten (neu berechnen erzeugt bei Mini-Dreiecken Null-Normalen -> schwarze Pixel)
+  return mergeGeometries(parts.map((p) => p.toNonIndexed()))!;
 }
 
 /** Deterministischer Zufall, damit jeder Besuch gleich aussieht */
@@ -43,69 +42,77 @@ const PAL: Record<string, string> = {
   P: "#a35bd6",
   K: "#1b1c20",
   O: "#f28c28",
+  R: "#a3201f", // Aktenrot
+  G: "#6b6f7a", // Textzeilen
 };
 
-export const PROJECTS: { key: string; title: string; subtitle: string; rows: string[] }[] = [
+export const PROJECTS: { key: string; kind: string; title: string; subtitle: string; rows: string[] }[] = [
   {
-    key: "website",
-    title: "Website",
-    subtitle: "Platzhalter: hier kommt dein erstes fertiges Projekt hin",
+    key: "aktenzeichen",
+    kind: "Website",
+    title: "Aktenzeichen Ungelöst",
+    subtitle: "Ermittlungsspiel · 225 echte Fälle aus 48 Ländern",
+    // Browserfenster: Lupe, Textzeilen und roter Akten-Stempel
     rows: [
       "FFFFFFFFFFFFFFFFFFF",
       "FryggDDDDDDDDDDDDDF",
       "FFFFFFFFFFFFFFFFFFF",
-      "FWWWWWWWWWWWWWWWWWF",
-      "FWBBBBBBBWWWWbbbbWF",
-      "FWBBBBBBBWWWWbbbbWF",
-      "FWWWWWWWWWWWWbbbbWF",
-      "FWDDDDDDWWWWWWWWWWF",
-      "FWWWWWWWWWWWWWWWWWF",
-      "FWyyyyWWgggggWWrrWF",
-      "FWyyyyWWgggggWWrrWF",
-      "FWWWWWWWWWWWWWWWWWF",
+      "FKKKKKKKKKKKKKKKKKF",
+      "FKKWWWKKKKGGGGGGKKF",
+      "FKWKKKWKKKKKKKKKKKF",
+      "FKWKKKWKKKGGGGKKKKF",
+      "FKKWWWKKKKKKKKKKKKF",
+      "FKKKKKWKKKRRRRRRRKF",
+      "FKKKKKKWKKRWWWWWRKF",
+      "FKKKKKKKKKRRRRRRRKF",
+      "FKKKKKKKKKKKKKKKKKF",
       "FFFFFFFFFFFFFFFFFFF",
     ],
   },
   {
-    key: "app",
-    title: "App",
-    subtitle: "Platzhalter: zweites Projekt",
+    key: "vetnow",
+    kind: "App",
+    title: "VetNow",
+    subtitle: "Notfall-Tierarzt-Finder · Web, iPhone, Android",
+    // Handy: grüne Kopfzeile, Pfote, Status-Ampel
     rows: [
       ".KKKKKKKK.",
       "KKKKDDKKKK",
-      "KPPPPPPPPK",
-      "KPWWWWWWPK",
-      "KPWOOWWWPK",
-      "KPWWWWWWPK",
-      "KPPPPPPPPK",
-      "KbbbbbbbbK",
-      "KbWWbbWWbK",
-      "KbWWbbWWbK",
-      "KbbbbbbbbK",
-      "KbWWbbWWbK",
-      "KbWWbbWWbK",
-      "KbbbbbbbbK",
+      "KggggggggK",
+      "KgWWWWWggK",
+      "KWWWWWWWWK",
+      "KWWBWWBWWK",
+      "KWBWWWWBWK",
+      "KWWWBBWWWK",
+      "KWWBBBBWWK",
+      "KWWWBBWWWK",
+      "KWWWWWWWWK",
+      "KWrWyWgWWK",
+      "KWWWWWWWWK",
+      "KWDDDDDDWK",
       "KKKKWWKKKK",
       ".KKKKKKKK.",
     ],
   },
   {
-    key: "extension",
-    title: "Chrome-Extension",
-    subtitle: "Platzhalter: drittes Projekt",
+    key: "rezensionslupe",
+    kind: "Chrome-Extension",
+    title: "Rezensions-Lupe",
+    subtitle: "Fake-Check und Statistik für Amazon-Rezensionen",
+    // Puzzleteil mit Sternen und Lupe
     rows: [
-      ".....gg.....",
-      "....gggg....",
-      "....gggg....",
-      ".gggggggggg.",
-      ".gggggggggg.",
-      "gggggWWggggg",
-      "gggggWWggggg",
-      ".gggggggggg.",
-      ".gggggggggg.",
-      "....gggg....",
-      "....gggg....",
-      ".....gg.....",
+      ".....OO.....",
+      "....OOOO....",
+      "....OOOO....",
+      ".OOOOOOOOOO.",
+      ".OyOyOyOyOO.",
+      "OOOOWWWOOOOO",
+      "OOOWOOOWOOOO",
+      "OOOWOOOWOOOO",
+      ".OOOWWWOOOO.",
+      ".OOOOOOWOOO.",
+      "....OOOOW...",
+      ".....OO.....",
     ],
   },
 ];

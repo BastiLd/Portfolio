@@ -10,16 +10,18 @@ const IDEAS_FROM = -760;
 const IDEAS_TO = -3600;
 export const PROJECT_Y = [-4300, -5500, -6700];
 export const END_Y = -7600;
-const IDEA_COUNT = 34;
+const IDEA_COUNT = 39;
 const STREAKS = 90;
 const PS = 1.8; // Projekte größer als normale Steine, damit sie im Bild wirken
 const projScale = new THREE.Vector3(PS, PS, PS);
 
 const IDEA_COLORS = ["#e5533d", "#f2b632", "#3a6fd8", "#46b35a", "#f4f1ea", "#a35bd6", "#f28c28", "#2b2f3a"];
+// Unfertige Projekte und Ideen aus der Projektliste (Abschnitt B)
 const IDEA_NAMES = [
-  "Idee: Spiel", "Idee: Tool", "Idee: Bot", "Idee: Shop", "Idee: Musik-App", "Idee: Plugin",
-  "Idee: Lern-App", "Idee: Dashboard", "Idee: Kurzfilm", "Idee: Wetter-App", "Idee: Mod", "Idee: Blog",
-];
+  "Avocado at Law", "Discord Helper", "KI-Ideen-Bewerter", "IdeenHub", "Manim Studio",
+  "Excel Formel Retter", "KI-Antwort-Verifizierer", "Viele WebApps", "Pfotennotruf",
+  "Perry Rat", "Quizelt", "MediaStack Regler", "weltraum-shader",
+]
 
 type Idea = {
   pos: THREE.Vector3;
@@ -70,7 +72,7 @@ function makeIdeas(): Idea[] {
       spin: new THREE.Vector3((r() - 0.5) * 0.6, (r() - 0.5) * 0.6, (r() - 0.5) * 0.6),
       vel: new THREE.Vector3(),
       bricks,
-      label: i % 3 === 0 ? IDEA_NAMES[(i / 3) % IDEA_NAMES.length] : undefined,
+      label: i % 3 === 0 ? IDEA_NAMES[i / 3] : undefined,
       hit: false,
     });
   }
@@ -93,6 +95,7 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
   const ghost = useRef<THREE.InstancedMesh>(null);
   const proj = useRef<(THREE.InstancedMesh | null)[]>([]);
   const labelGroups = useRef<(THREE.Group | null)[]>([]);
+  const labelEls = useRef<(HTMLDivElement | null)[]>([]);
   const projLabels = useRef<(THREE.Group | null)[]>([]);
   const streaks = useRef<THREE.InstancedMesh>(null);
   const streakPos = useRef<THREE.Vector3[]>([]);
@@ -100,14 +103,15 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
   const [nextLabel, setNextLabel] = useState(-1);
 
   const brick24 = useMemo(() => brickGeometry(2, 4, 9.6), []);
-  const plate11 = useMemo(() => brickGeometry(1, 1, 3.2), []);
+  // Mosaik-Platten fugenlos: die Fugen-Seitenflächen flimmern sonst im Streiflicht
+  const plate11 = useMemo(() => brickGeometry(1, 1, 3.2, true, 0.02), []);
   const counts = useMemo(() => {
     let s = 0;
     let g = 0;
     for (const it of ideas.current) for (const b of it.bricks) b.ghost ? g++ : s++;
     return { s, g };
   }, []);
-  const solidMat = useMemo(() => new THREE.MeshPhysicalMaterial({ roughness: 0.4, clearcoat: 0.15, envMapIntensity: 0.8 }), []);
+  const solidMat = useMemo(() => new THREE.MeshStandardMaterial({ roughness: 0.4, envMapIntensity: 0.8 }), []);
   const ghostMat = useMemo(
     () => new THREE.MeshStandardMaterial({ color: "#7fc4ff", emissive: "#2a6fd0", emissiveIntensity: 0.9, transparent: true, opacity: 0.28, depthWrite: false, wireframe: false }),
     [],
@@ -163,7 +167,8 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
     });
     mesh.instanceMatrix.needsUpdate = true;
     const lg = projLabels.current[i];
-    if (lg) lg.position.set(p.center.x, p.center.y + 30, p.center.z - (PROJECTS[i].rows.length * 8 * PS) / 2 - 16);
+    // Schild seitlich neben dem Mosaik, damit es die Figur nicht verdeckt
+    if (lg) lg.position.set(p.center.x + (PROJECTS[i].rows[0].length * 8 * PS) / 2 + 70, p.center.y + 20, p.center.z);
   };
 
   useLayoutEffect(() => {
@@ -194,6 +199,13 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
         }
       }
       writeIdeas();
+      // Schilder nur zeigen, wenn die Figur aus der Röhre ist und das Teil in der Nähe (HTML liegt sonst über allem)
+      ideas.current.forEach((it, i) => {
+        const el = labelEls.current[i];
+        if (!el) return;
+        const near = active && fig.y < -SHAFT_DEPTH - 40 && it.pos.y < fig.y + 60 && it.pos.y > fig.y - 650 && !it.hit;
+        el.style.opacity = near ? "1" : "0";
+      });
       // Projekte: kommen unter die Figur, zerfallen kurz vor der Berührung
       projects.current.forEach((p, i) => {
         if (!p.shattered) {
@@ -235,7 +247,8 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
       let nl = -1;
       projects.current.forEach((p, i) => {
         const dy = fig.y - p.center.y;
-        if (nl === -1 && !p.shattered && dy > 260 && dy < 1500) nl = i;
+        if (nl !== -1 || p.shattered || dy < 0) return;
+        nl = dy > 420 && dy < 1500 ? i : -2; // -2: ein Projekt ist gerade zu nah, dann gar kein Schild
       });
       if (nl !== nextLabel) setNextLabel(nl);
       // Fahrtwind-Streifen: stehen in der Welt, die Figur fällt an ihnen vorbei
@@ -262,7 +275,9 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
         it.label ? (
           <group key={i} ref={(g) => { labelGroups.current[i] = g; }}>
             <Html center distanceFactor={520} zIndexRange={[10, 0]}>
-              <div className="tag tag-idea">{it.label}</div>
+              <div className="tag tag-idea" style={{ opacity: 0 }} ref={(d) => { labelEls.current[i] = d; }}>
+                {it.label}
+              </div>
             </Html>
           </group>
         ) : null,
@@ -276,8 +291,9 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
           />
           {!shattered[i] && nextLabel === i && (
             <group ref={(g) => { projLabels.current[i] = g; }}>
-              <Html center distanceFactor={900} zIndexRange={[10, 0]}>
+              <Html center distanceFactor={600} zIndexRange={[10, 0]}>
                 <div className="tag tag-project">
+                  <em>{p.kind}</em>
                   <b>{p.title}</b>
                   <span>{p.subtitle}</span>
                 </div>
