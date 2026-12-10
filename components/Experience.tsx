@@ -6,8 +6,9 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { AudioEngine } from "@/lib/audio";
+import { cloudTexture, earthTexture } from "@/lib/textures";
 import BrickPlate, { HOLE_R } from "./BrickPlate";
-import FallWorld, { END_Y, SHAFT_DEPTH, type FallEvent, type FallWorldHandle } from "./FallWorld";
+import FallWorld, { CLOUD_Y, END_Y, SHAFT_DEPTH, SHAFT_R, type FallEvent, type FallWorldHandle } from "./FallWorld";
 import Figure, { type Expression, type FigureHandle } from "./Figure";
 
 // ---------------------------------------------------------------- Zeitplan
@@ -22,8 +23,10 @@ const STEER_R = 150;
 
 const SKY_TOP = new THREE.Color("#6f93c9");
 const SKY_HORIZON = new THREE.Color("#f5c79c");
-const DEEP = new THREE.Color("#0a0c1c");
-const DEEP_GLOW = new THREE.Color("#3b1f5c");
+const DEEP = new THREE.Color("#22305a"); // Himmel oben, hoch über der Erde
+const DEEP_GLOW = new THREE.Color("#e4ebf5"); // Dunst über den Wolken
+const SHAFT_DARK = new THREE.Color("#0c0d12");
+const HAZE = new THREE.Color("#b9c7da");
 
 type Phase = "title" | "intro" | "walk" | "fall" | "end";
 export type UiState = { phase: Phase; hint: boolean; flash: string | null };
@@ -87,12 +90,46 @@ function Sky({ depth }: { depth: React.RefObject<number> }) {
   const ref = useRef<THREE.Mesh>(null);
   useFrame(({ camera }) => {
     ref.current!.position.copy(camera.position);
-    mat.uniforms.mixDeep.value = THREE.MathUtils.clamp((depth.current - 60) / 500, 0, 1);
+    mat.uniforms.mixDeep.value = THREE.MathUtils.clamp((depth.current - SHAFT_DEPTH + 100) / 300, 0, 1);
   });
   return (
     <mesh ref={ref} material={mat} renderOrder={-1}>
       <sphereGeometry args={[2500, 32, 16]} />
     </mesh>
+  );
+}
+
+/** Tief unten: Wolkendecken und die Erde. Ohne Nebel, damit man sie schon von Weitem sieht. */
+function Below() {
+  const layers = useMemo(() => {
+    const mk = (seed: number, rep: number, opacity: number) => {
+      const t = cloudTexture(seed);
+      t.repeat.set(rep, rep);
+      return new THREE.MeshBasicMaterial({ map: t, transparent: true, opacity, depthWrite: false, fog: false });
+    };
+    const earth = earthTexture();
+    earth.repeat.set(10, 10);
+    return {
+      clouds: [mk(1, 7, 0.9), mk(2, 11, 0.75), mk(3, 5, 0.85)],
+      earth: new THREE.MeshBasicMaterial({ map: earth, fog: false, color: "#a9bbd3" }),
+    };
+  }, []);
+  const ref = useRef<THREE.Group>(null);
+  useFrame(({ clock }) => {
+    // Wolken ziehen langsam
+    layers.clouds.forEach((m, i) => m.map!.offset.set(clock.elapsedTime * 0.004 * (i + 1), clock.elapsedTime * 0.002));
+  });
+  return (
+    <group ref={ref}>
+      <mesh position={[0, CLOUD_Y - 5000, 0]} rotation-x={-Math.PI / 2} material={layers.earth}>
+        <planeGeometry args={[90000, 90000]} />
+      </mesh>
+      {[0, 260, 620].map((dy, i) => (
+        <mesh key={dy} position={[0, CLOUD_Y - dy, 0]} rotation-x={-Math.PI / 2} material={layers.clouds[i]} renderOrder={2 + i}>
+          <planeGeometry args={[40000, 40000]} />
+        </mesh>
+      ))}
+    </group>
   );
 }
 
@@ -216,6 +253,7 @@ function World({
     s.t += dt;
     s.total += dt;
 
+    if (s.phase !== "fall" && s.phase !== "end") camera.up.set(0, 1, 0);
     if (s.phase === "title") {
       // langsame Kreisfahrt über die Platte
       const a = -0.6 + s.total * 0.06;
@@ -332,21 +370,19 @@ function World({
       // Kamera: über der Figur, leicht Richtung Füße, mit Atem und Wackeln
       const shake = Math.min(1, -s.vel.y / V_MAX);
       // In der Röhre dicht dran, draußen weiter weg und schräg
-      camGoal.set(
-        THREE.MathUtils.lerp(0, s.pos.x * 0.6, lie),
-        s.pos.y + THREE.MathUtils.lerp(70, 120, lie),
-        THREE.MathUtils.lerp(16, s.pos.z * 0.6 + 62, lie),
-      );
+      // Wie im Referenzvideo: Kamera senkrecht über der Figur, Blick gerade nach unten
+      camGoal.set(s.pos.x * 0.5 * lie, s.pos.y + THREE.MathUtils.lerp(80, 150, lie), s.pos.z * 0.5 * lie + THREE.MathUtils.lerp(4, 12, lie));
       camGoal.x += Math.sin(s.total * 13) * 0.8 * shake;
       camGoal.z += Math.cos(s.total * 11) * 0.8 * shake;
-      lookGoal.set(s.pos.x, s.pos.y - 70, s.pos.z - 12);
+      lookGoal.set(s.pos.x, s.pos.y - 400, s.pos.z - 6);
+      camera.up.set(0, 0, -1);
       const k = 1 - Math.exp(-dt * (s.t < 1 ? 9 : 6));
       camera.position.lerp(camGoal, k);
       look.current.lerp(lookGoal, k);
       // Kamera in der Röhre halten
-      if (camera.position.y < 0 && camera.position.y > -SHAFT_DEPTH - 80) {
+      if (camera.position.y < 0 && camera.position.y > -SHAFT_DEPTH) {
         const r = Math.hypot(camera.position.x, camera.position.z);
-        const maxR = HOLE_R - 10;
+        const maxR = camera.position.y > -60 ? HOLE_R - 10 : SHAFT_R - 14;
         if (r > maxR) camera.position.setX((camera.position.x / r) * maxR).setZ((camera.position.z / r) * maxR);
       }
       if (s.pos.y < END_Y && !s.fallen) {
@@ -389,11 +425,13 @@ function World({
 
     // Licht und Nebel je nach Tiefe
     depth.current = Math.max(0, -v.y);
-    const deep = THREE.MathUtils.clamp((depth.current - 60) / 500, 0, 1);
+    const shaftK = THREE.MathUtils.clamp((depth.current - 60) / 240, 0, 1);
+    const openK = THREE.MathUtils.clamp((depth.current - SHAFT_DEPTH) / 250, 0, 1);
+    const deep = Math.max(shaftK, openK);
     if (fog.current) {
-      fog.current.color.copy(SKY_HORIZON).lerp(DEEP, deep);
-      fog.current.near = THREE.MathUtils.lerp(300, 380, deep);
-      fog.current.far = THREE.MathUtils.lerp(900, 1500, deep);
+      fog.current.color.copy(SKY_HORIZON).lerp(SHAFT_DARK, shaftK).lerp(HAZE, openK);
+      fog.current.near = THREE.MathUtils.lerp(THREE.MathUtils.lerp(300, 200, shaftK), 500, openK);
+      fog.current.far = THREE.MathUtils.lerp(THREE.MathUtils.lerp(900, 1000, shaftK), 2600, openK);
     }
     if (sun.current) {
       sun.current.intensity = 3.2 * (1 - deep);
@@ -406,13 +444,13 @@ function World({
       lamp.current.position.set(v.x + 80, v.y + 200, v.z + 120);
       lamp.current.target.position.copy(v);
       lamp.current.target.updateMatrixWorld();
-      lamp.current.intensity = deep * 2.2;
+      lamp.current.intensity = 1.3 * shaftK * (1 - openK) + 2.6 * openK;
     }
     if (glow.current) {
       glow.current.position.set(v.x - 60, v.y - 300, v.z - 40);
       glow.current.target.position.copy(v);
       glow.current.target.updateMatrixWorld();
-      glow.current.intensity = deep * 3.0;
+      glow.current.intensity = 0.5 * shaftK * (1 - openK) + 1.3 * openK;
     }
   };
 
@@ -453,10 +491,11 @@ function World({
       />
       <directionalLight position={[200, 80, -160]} intensity={0.7} color="#a9c4ff" />
       <directionalLight ref={lamp} color="#ffe2bf" intensity={0} />
-      <directionalLight ref={glow} color="#b06bff" intensity={0} />
+      <directionalLight ref={glow} color="#dfe9ff" intensity={0} />
       <BrickPlate />
       <Figure ref={fig} />
       <FallWorld ref={fall} />
+      <Below />
     </>
   );
 }
@@ -500,7 +539,7 @@ export default function Experience() {
 
   return (
     <>
-      <Canvas shadows dpr={[1, 2]} gl={{ antialias: true }} camera={{ fov: 40, near: 1, far: 6000, position: [240, 140, -200] }}>
+      <Canvas shadows dpr={[1, 2]} gl={{ antialias: true }} camera={{ fov: 40, near: 1, far: 30000, position: [240, 140, -200] }}>
         <Suspense fallback={null}>
           {ready && <World runId={runId} started={started || shot !== null} audio={audio} shot={shot} onUi={onUi} />}
           <EffectComposer multisampling={4}>

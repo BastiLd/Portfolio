@@ -3,15 +3,20 @@ import { Html } from "@react-three/drei";
 import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { brickGeometry, mosaicCells, PROJECTS, rng } from "@/lib/bricks";
+import { emberTexture } from "@/lib/textures";
 
 // Tiefen in mm (negativ = unter der Platte)
-export const SHAFT_DEPTH = 520;
-const IDEAS_FROM = -760;
-const IDEAS_TO = -3600;
-export const PROJECT_Y = [-4300, -5500, -6700];
-export const END_Y = -7600;
+export const SHAFT_DEPTH = 1400;
+export const SHAFT_R = 62;
+const IDEAS_FROM = -1700;
+const IDEAS_TO = -4700;
+export const PROJECT_Y = [-5400, -6600, -7800];
+export const CLOUD_Y = -8900;
+export const END_Y = -8960;
 const IDEA_COUNT = 39;
 const STREAKS = 90;
+const EMBERS = 520;
+const BEAMS_PER = 3;
 const PS = 1.8; // Projekte größer als normale Steine, damit sie im Bild wirken
 const projScale = new THREE.Vector3(PS, PS, PS);
 
@@ -29,6 +34,7 @@ type Idea = {
   spin: THREE.Vector3;
   vel: THREE.Vector3;
   bricks: { off: THREE.Vector3; rotY: number; color: THREE.Color; ghost: boolean }[];
+  beams: { off: THREE.Vector3; rot: THREE.Euler; len: number }[];
   label?: string;
   hit: boolean;
 };
@@ -55,7 +61,7 @@ function makeIdeas(): Idea[] {
   for (let i = 0; i < IDEA_COUNT; i++) {
     const y = IDEAS_FROM + (IDEAS_TO - IDEAS_FROM) * (i / IDEA_COUNT) - r() * 60;
     const a = r() * Math.PI * 2;
-    const rad = 30 + r() * 140;
+    const rad = 40 + r() * 170;
     const n = 3 + Math.floor(r() * 5);
     const bricks: Idea["bricks"] = [];
     for (let b = 0; b < n; b++) {
@@ -66,7 +72,16 @@ function makeIdeas(): Idea[] {
         ghost: r() < 0.4, // unfertig: Teile sind nur als Entwurf da
       });
     }
+    // Gerüst: lange dunkle Träger, an denen die halbfertigen Steine hängen
+    const beams: Idea["beams"] = [];
+    for (let b = 0; b < BEAMS_PER; b++)
+      beams.push({
+        off: new THREE.Vector3((r() - 0.5) * 30, (r() - 0.3) * 20, (r() - 0.5) * 30),
+        rot: new THREE.Euler(r() * Math.PI, r() * Math.PI, 0),
+        len: 40 + r() * 70,
+      });
     ideas.push({
+      beams,
       pos: new THREE.Vector3(Math.cos(a) * rad, y, Math.sin(a) * rad),
       rot: new THREE.Euler(r() * 6, r() * 6, r() * 6),
       spin: new THREE.Vector3((r() - 0.5) * 0.6, (r() - 0.5) * 0.6, (r() - 0.5) * 0.6),
@@ -99,6 +114,29 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
   const projLabels = useRef<(THREE.Group | null)[]>([]);
   const streaks = useRef<THREE.InstancedMesh>(null);
   const streakPos = useRef<THREE.Vector3[]>([]);
+  const beamMesh = useRef<THREE.InstancedMesh>(null);
+  const embers = useRef<THREE.Points>(null);
+  const emberData = useMemo(() => {
+    const pos = new Float32Array(EMBERS * 3).fill(99999);
+    const speed = new Float32Array(EMBERS);
+    for (let i = 0; i < EMBERS; i++) speed[i] = 15 + Math.random() * 60;
+    return { pos, speed };
+  }, []);
+  const emberMat = useMemo(
+    () =>
+      new THREE.PointsMaterial({
+        map: emberTexture(),
+        color: "#ffb36b",
+        size: 4.2,
+        sizeAttenuation: true,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        fog: false,
+      }),
+    [],
+  );
+  const beamMat = useMemo(() => new THREE.MeshStandardMaterial({ color: "#4b4f58", roughness: 0.55, metalness: 0.35 }), []);
   const [shattered, setShattered] = useState<boolean[]>([false, false, false]);
   const [nextLabel, setNextLabel] = useState(-1);
 
@@ -145,11 +183,18 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
         if (b.ghost) ghost.current!.setMatrixAt(gi++, m4b);
         else solid.current!.setMatrixAt(si++, m4b);
       }
+      it.beams.forEach((bm, k) => {
+        q.setFromEuler(bm.rot);
+        m4b.compose(bm.off, q, tmp.set(5, 5, bm.len));
+        m4b.premultiply(m4);
+        beamMesh.current!.setMatrixAt(idx * BEAMS_PER + k, m4b);
+      });
       const lg = labelGroups.current[idx];
       if (lg) lg.position.copy(it.pos).add(tmp.set(0, 28, 0));
     });
     solid.current!.instanceMatrix.needsUpdate = true;
     ghost.current!.instanceMatrix.needsUpdate = true;
+    beamMesh.current!.instanceMatrix.needsUpdate = true;
   };
 
   const writeProject = (i: number) => {
@@ -251,6 +296,24 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
         nl = dy > 420 && dy < 1500 ? i : -2; // -2: ein Projekt ist gerade zu nah, dann gar kein Schild
       });
       if (nl !== nextLabel) setNextLabel(nl);
+      // Funken und Glut: steigen langsam, die Figur fällt an ihnen vorbei
+      const ep = emberData.pos;
+      const inShaft = fig.y > -SHAFT_DEPTH;
+      for (let i = 0; i < EMBERS; i++) {
+        const k = i * 3;
+        ep[k + 1] += emberData.speed[i] * dt;
+        ep[k] += Math.sin(ep[k + 1] * 0.02 + i) * 6 * dt;
+        if (ep[k + 1] > fig.y + 30 || ep[k + 1] < fig.y - 1400) {
+          const a = Math.random() * Math.PI * 2;
+          const rad = inShaft ? 8 + Math.random() * (SHAFT_R - 14) : 20 + Math.random() * 420;
+          ep[k] = fig.x * (inShaft ? 0 : 1) + Math.cos(a) * rad;
+          ep[k + 1] = fig.y - 60 - Math.random() * 1200;
+          ep[k + 2] = fig.z * (inShaft ? 0 : 1) + Math.sin(a) * rad;
+        }
+      }
+      const eg = embers.current!.geometry;
+      (eg.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      embers.current!.visible = active;
       // Fahrtwind-Streifen: stehen in der Welt, die Figur fällt an ihnen vorbei
       const sm = streaks.current!;
       streakPos.current.forEach((s, i) => {
@@ -302,6 +365,14 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
           )}
         </group>
       ))}
+      <instancedMesh ref={beamMesh} args={[undefined, beamMat, IDEA_COUNT * BEAMS_PER]} frustumCulled={false}>
+        <boxGeometry args={[1, 1, 1]} />
+      </instancedMesh>
+      <points ref={embers} material={emberMat} frustumCulled={false} visible={false}>
+        <bufferGeometry>
+          <bufferAttribute attach="attributes-position" args={[emberData.pos, 3]} />
+        </bufferGeometry>
+      </points>
       <instancedMesh ref={streaks} args={[undefined, undefined, STREAKS]} frustumCulled={false} visible={false}>
         <boxGeometry args={[0.35, 60, 0.35]} />
         <meshBasicMaterial color="#cfe3ff" transparent opacity={0.35} depthWrite={false} blending={THREE.AdditiveBlending} />
