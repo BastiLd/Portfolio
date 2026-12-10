@@ -333,6 +333,25 @@ export class AudioEngine {
     }
   }
 
+  /** Bildschirm wird zu Steinen: Klick-Kaskade von der Mitte nach außen, dazu ein heller Schimmer */
+  brickify() {
+    const t = this.ctx.currentTime;
+    for (let i = 0; i < 48; i++) {
+      const dt = 0.05 + (i / 48) * 1.6 + Math.random() * 0.06;
+      const g = this.noiseHit(t + dt, 0.03 + Math.random() * 0.05, 0.018, "bandpass", 2500 + Math.random() * 4500, this.sfx);
+      if (i % 3 === 0) g.connect(this.reverbSend);
+    }
+    const o = this.ctx.createOscillator();
+    o.type = "sine";
+    o.frequency.setValueAtTime(660, t);
+    o.frequency.exponentialRampToValueAtTime(1320, t + 1.6);
+    const g = this.ctx.createGain();
+    this.env(g, t, 0.4, 0.05, 1.4);
+    o.connect(g).connect(this.reverbSend);
+    o.start(t);
+    o.stop(t + 3.5);
+  }
+
   /** Kleiner Stoß gegen Trümmer */
   bonk() {
     const t = this.ctx.currentTime;

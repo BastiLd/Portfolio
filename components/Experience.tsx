@@ -8,7 +8,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { AudioEngine } from "@/lib/audio";
 import { cloudTexture, earthTexture } from "@/lib/textures";
 import BrickPlate, { HOLE_R } from "./BrickPlate";
-import FallWorld, { CLOUD_Y, END_Y, SHAFT_DEPTH, SHAFT_R, type FallEvent, type FallWorldHandle } from "./FallWorld";
+import FallWorld, { CLOUD_Y, END_Y, PROJECT_Y, SHAFT_DEPTH, SHAFT_R, type FallEvent, type FallWorldHandle } from "./FallWorld";
 import Figure, { type Expression, type FigureHandle } from "./Figure";
 
 // ---------------------------------------------------------------- Zeitplan
@@ -44,6 +44,7 @@ type Sim = {
   riser: boolean;
   musicFall: boolean;
   fallen: boolean;
+  slow: number;
   dive: THREE.Quaternion;
 };
 
@@ -189,6 +190,7 @@ function World({
       riser: false,
       musicFall: false,
       fallen: false,
+      slow: 1,
       dive: new THREE.Quaternion(),
     };
     fig.current?.play(0);
@@ -238,6 +240,9 @@ function World({
     if (ev.type === "bonk") {
       audio.current?.bonk();
       setExpr(s, "surprised", 0.7);
+    } else if (ev.type === "brickify") {
+      audio.current?.brickify();
+      setExpr(s, "surprised", 0.9);
     } else {
       audio.current?.shatter();
       setExpr(s, "happy", 1.2);
@@ -245,10 +250,21 @@ function World({
     }
   };
 
-  const step = (dt: number) => {
+  const step = (rawDt: number) => {
     const s = sim.current;
     const h = fig.current;
     if (!h || !s) return;
+    // Zeitlupe kurz vor und nach jedem Projekt, damit man den Screenshot und den Zerfall wirklich sieht
+    let slowGoal = 1;
+    if (s.phase === "fall")
+      for (const py of PROJECT_Y) {
+        const dy = s.pos.y - py;
+        const inK = 1 - THREE.MathUtils.smoothstep(dy, 450, 750); // 0 weit weg, 1 nah
+        const outK = 1 - THREE.MathUtils.smoothstep(dy, -220, -40); // nach dem Durchbruch wieder schneller
+        slowGoal = Math.min(slowGoal, 1 - 0.5 * inK * (1 - outK));
+      }
+    s.slow += (slowGoal - s.slow) * (1 - Math.exp(-rawDt * 5));
+    const dt = rawDt * s.slow;
     const P = h.parts;
     s.t += dt;
     s.total += dt;
@@ -460,7 +476,7 @@ function World({
       // Prüfmodus: deterministisch bis zum gewünschten Zeitpunkt vorspulen und einfrieren
       sim.current.phase = "intro";
       for (let t = 0; t < shot; t += 1 / 30) step(1 / 30);
-      console.warn(`CLIPMAX ${clipMax.value.toFixed(1)} (Loch ${HOLE_R})`);
+      console.warn(`CLIPMAX ${clipMax.value.toFixed(1)} (Loch ${HOLE_R}) figY=${sim.current.pos.y.toFixed(0)} slow=${sim.current.slow.toFixed(2)}`);
       frozen.current = true;
       return;
     }

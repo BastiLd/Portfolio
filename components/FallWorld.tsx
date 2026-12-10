@@ -2,7 +2,8 @@
 import { Html } from "@react-three/drei";
 import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
-import { brickGeometry, mosaicCells, PROJECTS, rng } from "@/lib/bricks";
+import { brickGeometry, rng } from "@/lib/bricks";
+import { SCREENS, screenCells, screenMaterial, tileGeometry } from "@/lib/screenBricks";
 import { emberTexture } from "@/lib/textures";
 
 // Tiefen in mm (negativ = unter der Platte)
@@ -10,15 +11,13 @@ export const SHAFT_DEPTH = 1400;
 export const SHAFT_R = 62;
 const IDEAS_FROM = -1700;
 const IDEAS_TO = -4700;
-export const PROJECT_Y = [-5400, -6600, -7800];
+export const PROJECT_Y = [-5600, -7400];
 export const CLOUD_Y = -8900;
 export const END_Y = -8960;
 const IDEA_COUNT = 39;
 const STREAKS = 90;
 const EMBERS = 520;
 const BEAMS_PER = 3;
-const PS = 1.8; // Projekte größer als normale Steine, damit sie im Bild wirken
-const projScale = new THREE.Vector3(PS, PS, PS);
 
 const IDEA_COLORS = ["#e5533d", "#f2b632", "#3a6fd8", "#46b35a", "#f4f1ea", "#a35bd6", "#f28c28", "#2b2f3a"];
 // Unfertige Projekte und Ideen aus der Projektliste (Abschnitt B)
@@ -40,9 +39,9 @@ type Idea = {
 };
 
 type Shard = { pos: THREE.Vector3; vel: THREE.Vector3; rot: THREE.Euler; spin: THREE.Vector3 };
-type ProjectState = { center: THREE.Vector3; shattered: boolean; shards: Shard[]; cells: ReturnType<typeof mosaicCells> };
+type ProjectState = { center: THREE.Vector3; shattered: boolean; shards: Shard[]; brick: number; brickified: boolean };
 
-export type FallEvent = { type: "bonk" } | { type: "shatter"; title: string };
+export type FallEvent = { type: "bonk" } | { type: "brickify" } | { type: "shatter"; title: string };
 export type FallWorldHandle = {
   update: (fig: THREE.Vector3, dt: number, active: boolean, emit: (e: FallEvent) => void) => void;
   reset: () => void;
@@ -95,11 +94,12 @@ function makeIdeas(): Idea[] {
 }
 
 function makeProjects(): ProjectState[] {
-  return PROJECTS.map((p, i) => ({
+  return SCREENS.map((_, i) => ({
     center: new THREE.Vector3(0, PROJECT_Y[i], 0),
     shattered: false,
     shards: [],
-    cells: mosaicCells(p.rows),
+    brick: 0,
+    brickified: false,
   }));
 }
 
@@ -137,12 +137,27 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
     [],
   );
   const beamMat = useMemo(() => new THREE.MeshStandardMaterial({ color: "#4b4f58", roughness: 0.55, metalness: 0.35 }), []);
-  const [shattered, setShattered] = useState<boolean[]>([false, false, false]);
+  const [shattered, setShattered] = useState<boolean[]>(SCREENS.map(() => false));
+  // Echte Screenshots als Stein-Kacheln: je Projekt ein InstancedMesh mit eigenem Material
+  const screens = useMemo(
+    () =>
+      SCREENS.map((p) => {
+        const { tile, rows, cells } = screenCells(p);
+        const geo = tileGeometry(tile);
+        const cell = new Float32Array(cells.length * 2);
+        cells.forEach((c, k) => {
+          cell[k * 2] = c.c;
+          cell[k * 2 + 1] = c.r;
+        });
+        geo.setAttribute("aCell", new THREE.InstancedBufferAttribute(cell, 2));
+        const { material, uniforms } = screenMaterial(p, p.cols, rows, tile);
+        return { tile, rows, cells, geo, material, uniforms };
+      }),
+    [],
+  );
   const [nextLabel, setNextLabel] = useState(-1);
 
   const brick24 = useMemo(() => brickGeometry(2, 4, 9.6), []);
-  // Mosaik-Platten fugenlos: die Fugen-Seitenflächen flimmern sonst im Streiflicht
-  const plate11 = useMemo(() => brickGeometry(1, 1, 3.2, true, 0.02), []);
   const counts = useMemo(() => {
     let s = 0;
     let g = 0;
@@ -161,11 +176,6 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
     for (const it of ideas.current)
       for (const b of it.bricks) if (!b.ghost) solid.current!.setColorAt(si++, b.color);
     solid.current!.instanceColor!.needsUpdate = true;
-    projects.current.forEach((p, i) => {
-      const mesh = proj.current[i]!;
-      p.cells.forEach((c, k) => mesh.setColorAt(k, c.color));
-      mesh.instanceColor!.needsUpdate = true;
-    });
     const r = rng(5);
     streakPos.current = Array.from({ length: STREAKS }, () => new THREE.Vector3((r() - 0.5) * 500, -2000 - r() * 900, (r() - 0.5) * 500));
   }, []);
@@ -200,20 +210,22 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
   const writeProject = (i: number) => {
     const p = projects.current[i];
     const mesh = proj.current[i]!;
-    p.cells.forEach((c, k) => {
+    const sc = screens[i];
+    sc.uniforms.uBrick.value = p.brick;
+    sc.cells.forEach((c, k) => {
       if (p.shattered) {
         const s = p.shards[k];
         q.setFromEuler(s.rot);
-        m4.compose(s.pos, q, projScale);
+        m4.compose(s.pos, q, one);
       } else {
-        m4.compose(tmp.set(p.center.x + c.x * PS, p.center.y + c.h * 3.2 * PS, p.center.z + c.z * PS), q.identity(), projScale);
+        m4.compose(tmp.set(p.center.x + c.x, p.center.y, p.center.z + c.z), q.identity(), one);
       }
       mesh.setMatrixAt(k, m4);
     });
     mesh.instanceMatrix.needsUpdate = true;
     const lg = projLabels.current[i];
-    // Schild seitlich neben dem Mosaik, damit es die Figur nicht verdeckt
-    if (lg) lg.position.set(p.center.x + (PROJECTS[i].rows[0].length * 8 * PS) / 2 + 70, p.center.y + 20, p.center.z);
+    // Schild unter dem Bildschirm (im Bild unten), damit es die Figur nicht verdeckt
+    if (lg) lg.position.set(p.center.x, p.center.y + 20, p.center.z + (sc.rows * sc.tile) / 2 + 45);
   };
 
   useLayoutEffect(() => {
@@ -225,7 +237,7 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
     reset: () => {
       ideas.current = makeIdeas();
       projects.current = makeProjects();
-      setShattered([false, false, false]);
+      setShattered(SCREENS.map(() => false));
       writeIdeas();
       projects.current.forEach((_, i) => writeProject(i));
     },
@@ -260,22 +272,30 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
             p.center.x += (fig.x - p.center.x) * k;
             p.center.z += (fig.z - p.center.z) * k;
           }
+          // Bildschirm wird zu Steinen: Welle von der Mitte aus
+          const b = THREE.MathUtils.clamp((620 - dy) / 440, 0, 1);
+          p.brick = b * b * (3 - 2 * b);
+          if (active && !p.brickified && p.brick > 0.02) {
+            p.brickified = true;
+            emit({ type: "brickify" });
+          }
           if (active && dy < 90) {
             p.shattered = true;
+            p.brick = 1;
             const r = rng(100 + i);
-            p.shards = p.cells.map((c) => {
+            p.shards = screens[i].cells.map((c) => {
               const out = new THREE.Vector3(c.x, 0, c.z);
               const len = out.length() || 1;
               out.multiplyScalar(1 / len);
               return {
-                pos: new THREE.Vector3(p.center.x + c.x * PS, p.center.y + c.h * 3.2 * PS, p.center.z + c.z * PS),
-                vel: out.multiplyScalar(120 + r() * 240 + len * 1.5).add(new THREE.Vector3(0, 40 + r() * 160, 0)),
+                pos: new THREE.Vector3(p.center.x + c.x, p.center.y, p.center.z + c.z),
+                vel: out.multiplyScalar(90 + r() * 220 + len * 1.4).add(new THREE.Vector3(0, 60 + r() * 220, 0)),
                 rot: new THREE.Euler(),
                 spin: new THREE.Vector3((r() - 0.5) * 14, (r() - 0.5) * 14, (r() - 0.5) * 14),
               };
             });
             setShattered((s) => s.map((v, j) => (j === i ? true : v)));
-            emit({ type: "shatter", title: PROJECTS[i].title });
+            emit({ type: "shatter", title: SCREENS[i].title });
           }
         } else {
           for (const s of p.shards) {
@@ -345,11 +365,11 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
           </group>
         ) : null,
       )}
-      {PROJECTS.map((p, i) => (
+      {SCREENS.map((p, i) => (
         <group key={p.key}>
           <instancedMesh
             ref={(m) => { proj.current[i] = m; }}
-            args={[plate11, solidMat, projects.current[i].cells.length]}
+            args={[screens[i].geo, screens[i].material, screens[i].cells.length]}
             frustumCulled={false}
           />
           {!shattered[i] && nextLabel === i && (
