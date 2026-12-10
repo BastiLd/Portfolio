@@ -139,4 +139,13 @@ grid_to_img(tile("S", "s", 0.06), 32).save(OUT / "skin.png")
 pants = tile("P", "p", 0.1)
 grid_to_img(pants, 32).save(OUT / "pants.png")
 grid_to_img(tile("G", "g", 0.2), 32).save(OUT / "shoe.png")
+
+# --- Blinzeln: Kopie des neutralen Gesichts, Augen geschlossen (Lidfalte in dunklerer Haut).
+# Aus head.png abgeleitet, damit das Pixelrauschen identisch bleibt und nichts flackert.
+blink = Image.open(OUT / "head.png").copy()
+for fx in (1, 2, 5, 6):
+    x0, y0 = (12 + fx) * 32, 4 * 32
+    blink.paste(PAL["S"], (x0, y0, x0 + 32, y0 + 32))
+    blink.paste(PAL["s"], (x0, y0 + 18, x0 + 32, y0 + 26))  # Lidstrich
+blink.save(OUT / "head_blink.png")
 print("ok", sorted(p.name for p in OUT.iterdir()))

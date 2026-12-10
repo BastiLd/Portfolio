@@ -1,6 +1,6 @@
 "use client";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { Bloom, EffectComposer, Noise, ToneMapping, Vignette } from "@react-three/postprocessing";
+import { Bloom, EffectComposer, N8AO, Noise, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { ToneMappingMode, BlendFunction } from "postprocessing";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
@@ -21,8 +21,10 @@ const G = 420;
 const V_MAX = 320;
 const STEER_R = 150;
 
-const SKY_TOP = new THREE.Color("#6f93c9");
-const SKY_HORIZON = new THREE.Color("#f5c79c");
+const SKY_TOP = new THREE.Color("#3f63a8");
+const SKY_HORIZON = new THREE.Color("#f7b67e");
+// Tiefe Abendsonne, leicht von hinten: Gegenlicht und lange Schatten
+const SUN_DIR = new THREE.Vector3(-0.5, 0.52, 0.69).normalize();
 const DEEP = new THREE.Color("#22305a"); // Himmel oben, hoch über der Erde
 const DEEP_GLOW = new THREE.Color("#e4ebf5"); // Dunst über den Wolken
 const SHAFT_DARK = new THREE.Color("#0c0d12");
@@ -45,6 +47,8 @@ type Sim = {
   musicFall: boolean;
   fallen: boolean;
   slow: number;
+  slowSent: number;
+  ring: number;
   dive: THREE.Quaternion;
 };
 
@@ -54,6 +58,8 @@ const lookGoal = new THREE.Vector3();
 const qGoal = new THREE.Quaternion();
 const qMix = new THREE.Quaternion();
 const qYaw = new THREE.Quaternion();
+const orbitGoal = new THREE.Vector3();
+const orbitLook = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
 const box = new THREE.Box3();
 export const clipMax = { value: 0 };
@@ -74,13 +80,23 @@ function Sky({ depth }: { depth: React.RefObject<number> }) {
           deep: { value: DEEP.clone() },
           glow: { value: DEEP_GLOW.clone() },
           mixDeep: { value: 0 },
+          sunDir: { value: SUN_DIR },
         },
         vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-        fragmentShader: `uniform vec3 top, horizon, deep, glow; uniform float mixDeep; varying vec3 vDir;
+        fragmentShader: `uniform vec3 top, horizon, deep, glow, sunDir; uniform float mixDeep; varying vec3 vDir;
           void main(){
-            float h = vDir.y;
-            vec3 sky = mix(horizon, top, smoothstep(-0.05, 0.6, h));
-            sky = mix(sky, horizon * 0.8, smoothstep(0.0, -0.4, h));
+            vec3 d = normalize(vDir);
+            float h = d.y;
+            float sd = max(dot(d, sunDir), 0.0);
+            // Verlauf: warmer Horizont, kühles Blau oben, zur Sonne hin heller
+            vec3 sky = mix(horizon, top, smoothstep(-0.02, 0.55, h - 0.12 * sd));
+            sky += vec3(1.0, 0.55, 0.25) * pow(sd, 6.0) * 0.45 * (1.0 - smoothstep(0.0, 0.7, h));
+            // unter dem Horizont: Wolkenmeer im Abendlicht
+            vec3 sea = mix(vec3(1.0, 0.70, 0.50), vec3(0.36, 0.43, 0.62), 1.0 - smoothstep(-0.45, -0.02, h));
+            sea += vec3(1.0, 0.6, 0.3) * pow(sd, 3.0) * 0.35;
+            sky = mix(sky, sea, 1.0 - smoothstep(-0.05, 0.0, h));
+            // Sonnenscheibe mit Hof (Werte über 1 -> Bloom)
+            sky += vec3(1.0, 0.85, 0.6) * (smoothstep(0.9993, 0.9997, sd) * 6.0 + pow(sd, 400.0) * 1.5 + pow(sd, 40.0) * 0.25);
             vec3 abyss = mix(glow, deep, smoothstep(-0.9, 0.4, h));
             gl_FragColor = vec4(mix(sky, abyss, mixDeep), 1.0);
             #include <colorspace_fragment>
@@ -140,7 +156,7 @@ function Env() {
     const pm = new THREE.PMREMGenerator(gl);
     const env = pm.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = env;
-    scene.environmentIntensity = 0.55;
+    scene.environmentIntensity = 0.42;
     return () => {
       env.dispose();
       pm.dispose();
@@ -191,6 +207,8 @@ function World({
       musicFall: false,
       fallen: false,
       slow: 1,
+      slowSent: 1,
+      ring: 0,
       dive: new THREE.Quaternion(),
     };
     fig.current?.play(0);
@@ -263,7 +281,18 @@ function World({
         const outK = 1 - THREE.MathUtils.smoothstep(dy, -220, -40); // nach dem Durchbruch wieder schneller
         slowGoal = Math.min(slowGoal, 1 - 0.5 * inK * (1 - outK));
       }
+    // Absprung in Zeitlupe: der Moment, in dem die Figur über dem Loch hängt
+    let jumpCam = 0;
+    if (s.phase === "walk") {
+      const at = h.mixer.time;
+      jumpCam = THREE.MathUtils.clamp((at - (T_TAKEOFF - 0.4)) / 0.95, 0, 1);
+      if (at > T_TAKEOFF - 0.12 && at < T_TAKEOFF + 0.42) slowGoal = 0.28;
+    }
     s.slow += (slowGoal - s.slow) * (1 - Math.exp(-rawDt * 5));
+    if (Math.abs(s.slow - s.slowSent) > 0.02) {
+      s.slowSent = s.slow;
+      audio.current?.setSlow((1 - s.slow) / 0.72);
+    }
     const dt = rawDt * s.slow;
     const P = h.parts;
     s.t += dt;
@@ -280,6 +309,14 @@ function World({
     } else if (s.phase === "intro") {
       // Kranfahrt: von weit oben hinunter auf Augenhöhe der Figur
       const k = ease(s.t / INTRO);
+      // Mikro-Animation: atmen, sich umschauen, dann neugierig ins Loch blicken
+      const t = s.t;
+      const yaw = t < 1.3 ? 0.55 * ease(t / 0.8) : t < 2.7 ? THREE.MathUtils.lerp(0.55, -0.4, ease((t - 1.3) / 0.7)) : THREE.MathUtils.lerp(-0.4, 0, ease((t - 2.7) / 0.6));
+      const pitch = t > 2.9 ? 0.3 * ease((t - 2.9) / 0.5) : 0;
+      P.head.rotation.set(h.restHead.x + pitch + Math.sin(t * 2.4) * 0.015, h.restHead.y + yaw, h.restHead.z + Math.sin(t * 1.1) * 0.03);
+      const breath = Math.sin(t * 2.4);
+      P.arm_L.rotation.set(h.restArm.L.x + breath * 0.03, h.restArm.L.y, h.restArm.L.z - Math.max(0, breath) * 0.02);
+      P.arm_R.rotation.set(h.restArm.R.x - breath * 0.03, h.restArm.R.y, h.restArm.R.z + Math.max(0, breath) * 0.02);
       camGoal.set(THREE.MathUtils.lerp(240, 70, k), THREE.MathUtils.lerp(170, 26, k), THREE.MathUtils.lerp(-160, -40, k));
       lookGoal.set(0, THREE.MathUtils.lerp(0, 26, k), THREE.MathUtils.lerp(-30, -70, k));
       camera.position.lerp(camGoal, 1 - Math.exp(-dt * 4));
@@ -298,6 +335,10 @@ function World({
       if (at < T_EDGE && Math.sign(leg) !== Math.sign(s.lastLeg)) audio.current?.step();
       s.lastLeg = leg;
       if (at > T_EDGE + 0.15 && at < T_TAKEOFF) setExpr(s, "surprised");
+      // An der Kante: Kopf senkt sich, Blick ins Loch, dann wieder hoch zum Absprung
+      const peek = THREE.MathUtils.clamp((at - (T_EDGE - 0.35)) / 0.35, 0, 1) * (1 - THREE.MathUtils.clamp((at - T_CROUCH) / 0.2, 0, 1));
+      P.head.rotation.x += 0.42 * ease(peek);
+      P.head.rotation.y += Math.sin(at * 9) * 0.04 * ease(peek);
       if (at > T_TAKEOFF) setExpr(s, "happy");
       if (!s.riser && at > T_CROUCH - 0.4) {
         s.riser = true;
@@ -305,7 +346,7 @@ function World({
       }
       if (!s.musicFall && at > T_TAKEOFF + 0.25) {
         s.musicFall = true;
-        audio.current?.setSection("fall");
+        audio.current?.setSection("shaft");
       }
       if (at < T_EDGE) {
         camGoal.set(v.x + 92, v.y + 30, v.z + 46);
@@ -317,7 +358,16 @@ function World({
         camGoal.set(v.x * 0.3, v.y + 85, v.z * 0.3 + 30);
         lookGoal.set(v.x, v.y - 20, v.z);
       }
-      const k = 1 - Math.exp(-dt * (at < T_TAKEOFF ? 3 : 7));
+      // Kamerafahrt um die Figur, während sie in Zeitlupe über dem Loch hängt
+      if (jumpCam > 0 && jumpCam < 1) {
+        const a = THREE.MathUtils.lerp(Math.PI * 0.5, Math.PI * 0.06, ease(jumpCam));
+        const R = THREE.MathUtils.lerp(85, 60, ease(jumpCam));
+        orbitGoal.set(v.x + Math.sin(a) * R, v.y + THREE.MathUtils.lerp(18, 95, ease(jumpCam)), v.z + Math.cos(a) * R);
+        const w = Math.sin(Math.PI * jumpCam); // weich rein und raus
+        camGoal.lerp(orbitGoal, Math.min(1, w * 1.6));
+        lookGoal.lerp(orbitLook.set(v.x, v.y + 2, v.z), Math.min(1, w * 1.6));
+      }
+      const k = 1 - Math.exp(-rawDt * (at < T_TAKEOFF - 0.4 ? 3 : 9));
       camera.position.lerp(camGoal, k);
       look.current.lerp(lookGoal, k);
       if (v.y < HANDOFF_Y && at > T_TAKEOFF) {
@@ -382,7 +432,12 @@ function World({
       P.leg_R.rotation.x = -Math.sin(t * 5.5) * 0.4 * flail - 0.1 * (1 - flail);
       P.head.rotation.set(-0.25 + Math.sin(t * 1.3) * 0.08, Math.sin(t * 0.9) * 0.2, 0);
       if (s.t > 1.6) setExpr(s, "happy");
-      audio.current?.setWind(Math.min(1, -s.vel.y / V_MAX));
+      audio.current?.setWind(Math.min(1, -s.vel.y / V_MAX) * (0.4 + 0.6 * s.slow));
+      // Warnringe rauschen vorbei, unten öffnet sich der Himmel: Drop
+      const ring = Math.floor((-s.pos.y + 60) / 110);
+      if (inShaft && ring !== s.ring && ring > 0) audio.current?.whoosh();
+      s.ring = ring;
+      if (!inShaft && audio.current?.section === "shaft") audio.current.setSection("fall");
       // Kamera: über der Figur, leicht Richtung Füße, mit Atem und Wackeln
       const shake = Math.min(1, -s.vel.y / V_MAX);
       // In der Röhre dicht dran, draußen weiter weg und schräg
@@ -450,9 +505,9 @@ function World({
       fog.current.far = THREE.MathUtils.lerp(THREE.MathUtils.lerp(900, 1000, shaftK), 2600, openK);
     }
     if (sun.current) {
-      sun.current.intensity = 3.2 * (1 - deep);
+      sun.current.intensity = 3.6 * (1 - deep);
       sun.current.target.position.set(v.x, Math.min(0, v.y), v.z);
-      sun.current.position.set(v.x - 180, Math.min(0, v.y) + 150, v.z + 160);
+      sun.current.position.set(v.x + SUN_DIR.x * 300, Math.min(0, v.y) + SUN_DIR.y * 300, v.z + SUN_DIR.z * 300);
       sun.current.target.updateMatrixWorld();
     }
     // Im Fall: Richtungslichter, die mitwandern (keine Punktlichter: die überstrahlen direkt vor der Kamera)
@@ -488,12 +543,12 @@ function World({
       <Sky depth={depth} />
       <fog ref={fog} attach="fog" args={[SKY_HORIZON, 300, 900]} />
       <Env />
-      <hemisphereLight args={["#cfe0ff", "#41613d", 0.6]} />
+      <hemisphereLight args={["#b9cdf5", "#3d5a3a", 0.32]} />
       <directionalLight
         ref={sun}
-        color="#ffd2a3"
-        intensity={3.2}
-        position={[-180, 150, 160]}
+        color="#ffc58f"
+        intensity={3.6}
+        position={[SUN_DIR.x * 300, SUN_DIR.y * 300, SUN_DIR.z * 300]}
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-left={-200}
@@ -505,7 +560,8 @@ function World({
         shadow-bias={-0.0004}
         shadow-normalBias={0.4}
       />
-      <directionalLight position={[200, 80, -160]} intensity={0.7} color="#a9c4ff" />
+      {/* kühles Fülllicht von vorn, damit die Gesichter im Gegenlicht lesbar bleiben */}
+      <directionalLight position={[170, 90, -220]} intensity={0.85} color="#9fb8ff" />
       <directionalLight ref={lamp} color="#ffe2bf" intensity={0} />
       <directionalLight ref={glow} color="#dfe9ff" intensity={0} />
       <BrickPlate />
@@ -559,6 +615,8 @@ export default function Experience() {
         <Suspense fallback={null}>
           {ready && <World runId={runId} started={started || shot !== null} audio={audio} shot={shot} onUi={onUi} />}
           <EffectComposer multisampling={4}>
+            {/* Kontaktschatten zwischen Noppen, in Fugen und unter der Figur */}
+            <N8AO aoRadius={7} distanceFalloff={1.5} intensity={2.2} quality="medium" halfRes />
             <Bloom mipmapBlur intensity={0.55} luminanceThreshold={0.97} luminanceSmoothing={0.2} />
             <Vignette offset={0.28} darkness={0.62} />
             <Noise premultiply blendFunction={BlendFunction.SOFT_LIGHT} opacity={0.2} />

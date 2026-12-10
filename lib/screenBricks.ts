@@ -104,6 +104,8 @@ export function screenMaterial(p: ScreenProject, cols: number, rows: number, til
         // Fugen gehen auf, Noppen wachsen aus der Fläche, jeder Stein hüpft kurz hoch
         transformed.xz *= mix(1.0, 0.92, b);
         if (isStud > 0.5) transformed.y = mix(1.55, position.y, b);
+        // Als Bildschirm ist jede Kachel flach (keine Seitenflächen = keine hellen Fugenlinien), erst als Stein bekommt sie Höhe
+        else if (position.y < 0.0) transformed.y = mix(1.58, position.y, b);
         transformed.y += sin(b * 3.14159) * uTile * 0.9;
         vec2 local = clamp(vec2(position.x / uTile + 0.5, position.z / uTile + 0.5), 0.0, 1.0);
         vTileUv = vec2((aCell.x + local.x) / uGrid.x, 1.0 - (aCell.y + local.y) / uGrid.y);

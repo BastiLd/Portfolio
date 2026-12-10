@@ -1,5 +1,6 @@
 "use client";
 import { useGLTF } from "@react-three/drei";
+import { useFrame } from "@react-three/fiber";
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import * as THREE from "three";
 
@@ -37,6 +38,8 @@ export type FigureHandle = {
   setExpression: (e: Expression) => void;
   /** Grundstellung der Arme (Neigung aus Blender), damit Code-Posen darauf aufbauen */
   restArm: { L: THREE.Euler; R: THREE.Euler };
+  restHead: THREE.Euler;
+  restHand: { L: number; R: number };
 };
 
 function prepTexture(tex: THREE.Texture) {
@@ -55,6 +58,9 @@ const Figure = forwardRef<FigureHandle, { skin?: string }>(function Figure({ ski
   const duration = useMemo(() => Math.max(...animations.map((a) => a.duration)), [animations]);
   const faces = useRef<Partial<Record<Expression, THREE.Texture>>>({});
   const headMat = useRef<THREE.MeshStandardMaterial | null>(null);
+  const blinkTex = useRef<THREE.Texture | null>(null);
+  const expr = useRef<Expression>("neutral");
+  const blink = useRef({ next: 1.8, until: 0 });
 
   const parts = useMemo(() => {
     const p = {} as FigureParts;
@@ -63,6 +69,8 @@ const Figure = forwardRef<FigureHandle, { skin?: string }>(function Figure({ ski
     return p;
   }, [scene]);
   const restArm = useMemo(() => ({ L: parts.arm_L.rotation.clone(), R: parts.arm_R.rotation.clone() }), [parts]);
+  const restHead = useMemo(() => parts.head.rotation.clone(), [parts]);
+  const restHand = useMemo(() => ({ L: parts.hand_L.rotation.z, R: parts.hand_R.rotation.z }), [parts]);
 
   useEffect(() => {
     const loader = new THREE.TextureLoader();
@@ -93,7 +101,22 @@ const Figure = forwardRef<FigureHandle, { skin?: string }>(function Figure({ ski
           headMat.current.needsUpdate = true;
         }
       });
+    loader.load(`${BASE}/skins/${skin}/head_blink.png`, (tex) => (blinkTex.current = prepTexture(tex)));
   }, [scene, skin]);
+
+  // Blinzeln: alle paar Sekunden kurz die Augen zu, manchmal doppelt
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    const b = blink.current;
+    const m = headMat.current;
+    if (!m || !blinkTex.current || expr.current !== "neutral") return;
+    if (t > b.next) {
+      b.until = t + 0.11;
+      b.next = t + (Math.random() < 0.2 ? 0.25 : 2.2 + Math.random() * 3);
+    }
+    const want = t < b.until ? blinkTex.current : faces.current.neutral;
+    if (want && m.map !== want) m.map = want; // gleiche Shader-Variante, kein Neu-Kompilieren nötig
+  });
 
   useImperativeHandle(
     ref,
@@ -102,6 +125,8 @@ const Figure = forwardRef<FigureHandle, { skin?: string }>(function Figure({ ski
       mixer,
       duration,
       restArm,
+      restHead,
+      restHand,
       play: (t = 0) => {
         mixer.stopAllAction();
         actions.forEach((a) => {
@@ -117,6 +142,7 @@ const Figure = forwardRef<FigureHandle, { skin?: string }>(function Figure({ ski
         actions.forEach((a) => (a.paused = true));
       },
       setExpression: (e) => {
+        expr.current = e;
         const tex = faces.current[e];
         if (tex && headMat.current && headMat.current.map !== tex) {
           headMat.current.map = tex;
@@ -124,7 +150,7 @@ const Figure = forwardRef<FigureHandle, { skin?: string }>(function Figure({ ski
         }
       },
     }),
-    [parts, mixer, duration, restArm, actions],
+    [parts, mixer, duration, restArm, restHead, restHand, actions],
   );
 
   return <primitive object={scene} />;

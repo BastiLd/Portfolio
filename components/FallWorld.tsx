@@ -225,7 +225,7 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
     mesh.instanceMatrix.needsUpdate = true;
     const lg = projLabels.current[i];
     // Schild unter dem Bildschirm (im Bild unten), damit es die Figur nicht verdeckt
-    if (lg) lg.position.set(p.center.x, p.center.y + 20, p.center.z + (sc.rows * sc.tile) / 2 + 45);
+    if (lg) lg.position.set(p.center.x, p.center.y + 20, p.center.z + (sc.rows * sc.tile) / 2 + 120);
   };
 
   useLayoutEffect(() => {
@@ -260,7 +260,7 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
       ideas.current.forEach((it, i) => {
         const el = labelEls.current[i];
         if (!el) return;
-        const near = active && fig.y < -SHAFT_DEPTH - 40 && it.pos.y < fig.y + 60 && it.pos.y > fig.y - 650 && !it.hit;
+        const near = active && fig.y < -SHAFT_DEPTH - 40 && it.pos.y < fig.y - 120 && it.pos.y > fig.y - 700 && !it.hit;
         el.style.opacity = near ? "1" : "0";
       });
       // Projekte: kommen unter die Figur, zerfallen kurz vor der Berührung
@@ -374,7 +374,7 @@ const FallWorld = forwardRef<FallWorldHandle>(function FallWorld(_, ref) {
           />
           {!shattered[i] && nextLabel === i && (
             <group ref={(g) => { projLabels.current[i] = g; }}>
-              <Html center distanceFactor={600} zIndexRange={[10, 0]}>
+              <Html center zIndexRange={[10, 0]}>
                 <div className="tag tag-project">
                   <em>{p.kind}</em>
                   <b>{p.title}</b>

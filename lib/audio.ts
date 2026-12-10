@@ -2,11 +2,13 @@
  * Eigene, prozedural komponierte Musik + Geräusche mit der Web Audio API.
  * Keine Samples, keine fremden Stücke: alles wird hier aus Oszillatoren und Rauschen erzeugt.
  *
- * Abschnitte: "intro" (Pad + leises Arpeggio), "fall" (Beat, Bass, Lead), "end" (ausklingen).
+ * Abschnitte: "intro" (Pad + leises Arpeggio), "shaft" (Spannung in der Röhre: Trommeln, Drone, kein Beat),
+ * "fall" (Drop im offenen Himmel: Beat, Bass, Lead), "end" (großer Schlussakkord, dann Stille).
+ * Zeitlupe: setSlow() zieht einen Tiefpass über die Musik, wie unter Wasser.
  * Tonart a-Moll, 112 BPM. Akkordfolge Am – F – C – G (je ein Takt).
  */
 
-type Section = "off" | "intro" | "fall" | "end";
+type Section = "off" | "intro" | "shaft" | "fall" | "end";
 
 const BPM = 112;
 const BEAT = 60 / BPM;
@@ -33,6 +35,7 @@ export class AudioEngine {
   ctx: AudioContext;
   master: GainNode;
   music: GainNode;
+  musicFilter: BiquadFilterNode;
   sfx: GainNode;
   reverb: ConvolverNode;
   reverbSend: GainNode;
@@ -58,7 +61,11 @@ export class AudioEngine {
     this.music.gain.value = 0.55;
     this.sfx = c.createGain();
     this.sfx.gain.value = 0.7;
-    this.music.connect(this.master);
+    this.musicFilter = c.createBiquadFilter();
+    this.musicFilter.type = "lowpass";
+    this.musicFilter.frequency.value = 20000;
+    this.musicFilter.Q.value = 0.9;
+    this.music.connect(this.musicFilter).connect(this.master);
     this.sfx.connect(this.master);
     // Hall aus selbst erzeugter Impulsantwort
     this.reverb = c.createConvolver();
@@ -99,8 +106,11 @@ export class AudioEngine {
     this.section = s;
     this.sectionStartStep = this.stepIndex;
     const t = this.ctx.currentTime;
+    if (s === "fall") this.drop();
     if (s === "end") {
-      this.music.gain.setTargetAtTime(0.0, t + 1.5, 1.2);
+      // Loop leise weg, darüber ein langer Schlussakkord in a-Moll (add9), der im Hall verklingt
+      this.music.gain.setTargetAtTime(0.0, t + 0.2, 0.6);
+      this.finalChord(t + 0.15);
     } else {
       this.music.gain.cancelScheduledValues(t);
       this.music.gain.setTargetAtTime(0.55, t, 0.3);
@@ -130,6 +140,14 @@ export class AudioEngine {
     const inFall = this.section === "fall";
     const sinceSection = i - this.sectionStartStep;
 
+    if (this.section === "shaft") {
+      // Röhre: dunkler Orgelpunkt auf A, Trommelwirbel, der dichter wird, Arpeggio in Achteln
+      if (sinceSection % 32 === 0) this.pad([45, 45, 52, 57], t, BEAT * 8, 0.07);
+      const dense = Math.min(3, Math.floor(sinceSection / 16));
+      if (s % (8 >> dense) === 0) this.tom(t, 0.35 + dense * 0.12);
+      if (s % 2 === 0) this.pluck(mtof([57, 60, 64, 69][(s / 2) % 4 | 0]), t, 0.035 + dense * 0.008);
+      return;
+    }
     if (s === 0) this.pad(chord, t, BEAT * 4, inFall ? 0.05 : 0.08);
     // Arpeggio: im Intro sanft und selten, im Fall durchgehend
     if (this.section === "intro" ? s % 4 === 2 : s % 2 === 0) {
@@ -239,6 +257,89 @@ export class AudioEngine {
     o.connect(g).connect(this.music);
     o.start(t);
     o.stop(t + 0.35);
+  }
+
+  /** Tiefe Trommel für die Röhre */
+  private tom(t: number, vol: number) {
+    const c = this.ctx;
+    const o = c.createOscillator();
+    o.frequency.setValueAtTime(110, t);
+    o.frequency.exponentialRampToValueAtTime(55, t + 0.25);
+    const g = c.createGain();
+    this.env(g, t, 0.003, vol, 0.45);
+    o.connect(g).connect(this.music);
+    g.connect(this.reverbSend);
+    o.start(t);
+    o.stop(t + 0.5);
+    this.noiseHit(t, vol * 0.25, 0.06, "lowpass", 700, this.music);
+  }
+
+  /** Drop beim Austritt in den offenen Himmel: Becken plus Sub-Wumms */
+  private drop() {
+    const c = this.ctx;
+    const t = c.currentTime;
+    const g = this.noiseHit(t, 0.32, 2.2, "highpass", 3500, this.music);
+    g.connect(this.reverbSend);
+    const o = c.createOscillator();
+    o.frequency.setValueAtTime(70, t);
+    o.frequency.exponentialRampToValueAtTime(30, t + 1.2);
+    const og = c.createGain();
+    this.env(og, t, 0.01, 0.8, 1.3);
+    o.connect(og).connect(this.master);
+    o.start(t);
+    o.stop(t + 1.4);
+  }
+
+  /** Großer Schlussakkord: A-Moll mit None, breit verstimmt, langer Hall */
+  private finalChord(t: number) {
+    const c = this.ctx;
+    const g = c.createGain();
+    const f = c.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.setValueAtTime(600, t);
+    f.frequency.exponentialRampToValueAtTime(2600, t + 2.5);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.11, t + 1.2);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 9);
+    f.connect(g);
+    g.connect(this.master);
+    g.connect(this.reverbSend);
+    for (const m of [33, 45, 52, 57, 60, 64, 71, 76])
+      for (const det of [-9, 0, 9]) {
+        const o = c.createOscillator();
+        o.type = m < 50 ? "triangle" : "sawtooth";
+        o.frequency.value = mtof(m);
+        o.detune.value = det;
+        o.connect(f);
+        o.start(t);
+        o.stop(t + 9.2);
+      }
+    this.drop();
+  }
+
+  /** Zeitlupe 0 (aus) .. 1 (voll): Musik dumpf und leiser */
+  setSlow(k: number) {
+    const t = this.ctx.currentTime;
+    this.musicFilter.frequency.setTargetAtTime(20000 * Math.pow(500 / 20000, k), t, 0.08);
+  }
+
+  /** Vorbeirauschen an einem Warnring in der Röhre */
+  whoosh() {
+    const c = this.ctx;
+    const t = c.currentTime;
+    const src = c.createBufferSource();
+    src.buffer = this.noiseBuf;
+    const f = c.createBiquadFilter();
+    f.type = "bandpass";
+    f.Q.value = 2;
+    f.frequency.setValueAtTime(600, t);
+    f.frequency.exponentialRampToValueAtTime(2400, t + 0.09);
+    f.frequency.exponentialRampToValueAtTime(500, t + 0.3);
+    const g = c.createGain();
+    this.env(g, t, 0.06, 0.14, 0.24);
+    src.connect(f).connect(g).connect(this.sfx);
+    src.start(t, Math.random());
+    src.stop(t + 0.4);
   }
 
   private noiseHit(t: number, vol: number, dur: number, type: BiquadFilterType, freq: number, out: AudioNode) {
