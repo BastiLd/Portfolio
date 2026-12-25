@@ -636,6 +636,7 @@ export default function Experience() {
           <p>Ein Sprung durch fünf Welten</p>
           <button onClick={start}>Starten · mit Ton</button>
           <small>Kopfhörer empfohlen</small>
+          <a className="to-archive" href={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/archiv`}>Direkt ins Archiv</a>
         </div>
       )}
       {ui.phase === "intro" && shot === null && <div className="chapter">Akt 1 · Klemmbaustein</div>}
@@ -645,6 +646,7 @@ export default function Experience() {
         <p className="kicker">Ende von Akt 1</p>
         <h2>Akt 2 · Aquarell folgt</h2>
         {ui.phase === "end" && <button onClick={again}>Nochmal springen</button>}
+        {ui.phase === "end" && <a className="to-archive" href={`${process.env.NEXT_PUBLIC_BASE_PATH ?? ""}/archiv`}>Alle Projekte im Archiv ansehen</a>}
       </div>
     </>
   );

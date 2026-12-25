@@ -9,6 +9,14 @@ Interaktive Portfolio-Seite: eine Klemmbaustein-Figur springt in ein Loch und f�
 - Musik und Geräusche komplett selbst komponiert und prozedural erzeugt mit Web Audio (`lib/audio.ts`), keine Samples.
 - Gesichtsausdrücke: `head.png`, `head_surprised.png`, `head_happy.png` im Skin-Ordner.
 
+## Akt 5: Archiv (`/archiv`)
+Ein Turm als Kupferstich, in dem man eine Spirale aus Nischen entlangläuft. Farbe haben nur die Projekte.
+- **Projekt ergänzen:** eine Zeile in `lib/archive/projects.ts`, der Turm wächst mit. Motive (13 x 13 Steine) stehen in `lib/archive/icons.ts`.
+- **Stile:** Ein geöffnetes Projekt erscheint im Stil seiner Herkunftswelt. Fertig ist die Steine-Welt (`components/archive/BrickStage.tsx`). Neue Welten erfüllen `StageProps` aus `components/archive/stage.ts` und werden in `components/archive/stages.ts` eingetragen, bis dahin springt die Steine-Welt ein.
+- **Stich-Look:** Schraffur-Material in `components/archive/engrave.ts`, Konturen und Papier in `components/archive/InkEffect.tsx`.
+- `/archiv#<projekt>` öffnet ein Projekt direkt. Ohne WebGL erscheint das Verzeichnis als normale Seite.
+- Prüfmodus: `/archiv?shot` (oder `?shot=intro`) hält die Szene an, `window.__archiv(sekunden)` spult vor und zeichnet ein Bild.
+
 ## Figur neu bauen
 Braucht Python 3.13 mit `pip install bpy pillow`:
 

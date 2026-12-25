@@ -33,3 +33,5 @@ button:hover { transform: scale(1.04); }
 @keyframes fade { from { opacity: 0 } }
 @keyframes chapter { 0% { opacity: 0 } 20%, 75% { opacity: .85 } 100% { opacity: 0 } }
 @keyframes pop { 0% { opacity: 0; transform: translateX(-50%) scale(.8) } 15%, 70% { opacity: 1; transform: translateX(-50%) scale(1) } 100% { opacity: 0; transform: translateX(-50%) scale(1.1) } }
+
+.to-archive { color: inherit; margin-top: 1rem; padding: .5rem; font-weight: 600; text-underline-offset: .25em; }
