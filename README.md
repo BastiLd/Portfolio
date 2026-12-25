@@ -9,6 +9,16 @@ Interaktive Portfolio-Seite: eine Klemmbaustein-Figur springt in ein Loch und f�
 - Musik und Geräusche komplett selbst komponiert und prozedural erzeugt mit Web Audio (`lib/audio.ts`), keine Samples.
 - Gesichtsausdrücke: `head.png`, `head_surprised.png`, `head_happy.png` im Skin-Ordner.
 
+## Akt 2: Aquarell
+Am Ende des Falls breitet sich nasses Papier über Akt 1 aus, und Tinto, der Malgeist dieser Welt, fliegt durch vier Stimmungen: neugierig, nachdenklich, voller Energie, ruhig. Am Schluss kann man die Welt selbst umfärben.
+- `lib/aquarell/base.ts`: Stimmungen (Paletten und Pinselwerte), Rauschen, Papier, Material.
+- `lib/aquarell/shaders.ts`: eigene Aquarell-Shader (Pigmentsaum, Verlaufen, Körnung, Tropfnasen, Papierrand).
+- `lib/aquarell/tinto.ts`: Figur mit Gesicht, Schal und Farbspur. `lib/aquarell/world.ts`: Landschaft, Regie, Kamera, Ausgabe.
+- `lib/aquarell/music.ts`: Musik und Geräusche, komplett selbst erzeugt.
+- Texte stehen in `components/WatercolorAct.tsx`.
+
+Direkt ansehen: `?akt=2`. Prüfmodus: `?akt=2&shot=44` friert bei Sekunde 44 ein, `__akt2(26)` in der Konsole springt zu Sekunde 26.
+
 ## Figur neu bauen
 Braucht Python 3.13 mit `pip install bpy pillow`:
 

@@ -2,6 +2,7 @@
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Bloom, EffectComposer, N8AO, Noise, ToneMapping, Vignette } from "@react-three/postprocessing";
 import { ToneMappingMode, BlendFunction } from "postprocessing";
+import dynamic from "next/dynamic";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -10,6 +11,9 @@ import { cloudTexture, earthTexture } from "@/lib/textures";
 import BrickPlate, { HOLE_R } from "./BrickPlate";
 import FallWorld, { CLOUD_Y, END_Y, PROJECT_Y, SHAFT_DEPTH, SHAFT_R, type FallEvent, type FallWorldHandle } from "./FallWorld";
 import Figure, { type Expression, type FigureHandle } from "./Figure";
+
+// Akt 2 lädt erst während des Falls nach
+const WatercolorAct = dynamic(() => import("./WatercolorAct"), { ssr: false });
 
 // ---------------------------------------------------------------- Zeitplan
 const INTRO = 4.2; // Kranfahrt bis zur Figur
@@ -31,7 +35,7 @@ const SHAFT_DARK = new THREE.Color("#0c0d12");
 const HAZE = new THREE.Color("#b9c7da");
 
 type Phase = "title" | "intro" | "walk" | "fall" | "end";
-export type UiState = { phase: Phase; hint: boolean; flash: string | null };
+export type UiState = { phase: Phase; hint: boolean; flash: string | null; preload: boolean };
 
 type Sim = {
   phase: Phase;
@@ -46,6 +50,7 @@ type Sim = {
   riser: boolean;
   musicFall: boolean;
   fallen: boolean;
+  preload: boolean;
   slow: number;
   slowSent: number;
   ring: number;
@@ -206,6 +211,7 @@ function World({
       riser: false,
       musicFall: false,
       fallen: false,
+      preload: false,
       slow: 1,
       slowSent: 1,
       ring: 0,
@@ -456,6 +462,11 @@ function World({
         const maxR = camera.position.y > -60 ? HOLE_R - 10 : SHAFT_R - 14;
         if (r > maxR) camera.position.setX((camera.position.x / r) * maxR).setZ((camera.position.z / r) * maxR);
       }
+      // Akt 2 schon im freien Himmel vorbereiten, weit weg von den Projekten
+      if (!s.preload && s.pos.y < -SHAFT_DEPTH - 500) {
+        s.preload = true;
+        onUi({ preload: true });
+      }
       if (s.pos.y < END_Y && !s.fallen) {
         s.fallen = true;
         s.phase = "end";
@@ -576,12 +587,20 @@ export default function Experience() {
   const audio = useRef<AudioEngine | null>(null);
   const [started, setStarted] = useState(false);
   const [runId, setRunId] = useState(0);
-  const [ui, setUi] = useState<UiState>({ phase: "title", hint: false, flash: null });
+  const [ui, setUi] = useState<UiState>({ phase: "title", hint: false, flash: null, preload: false });
+  // Akt 1 pausiert, sobald das Aquarell ihn ganz verdeckt
+  const [covered, setCovered] = useState(false);
+  const [direct, setDirect] = useState(false); // ?akt=2 springt direkt in die Aquarellwelt
   // Prüfmodus ?shot=12 erst nach dem Laden lesen (sonst passt das HTML nicht zum Server-Render)
   const [shot, setShot] = useState<number | null>(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    const p = new URLSearchParams(window.location.search).get("shot");
+    const query = new URLSearchParams(window.location.search);
+    const p = query.get("shot");
+    if (query.get("akt") === "2") {
+      setDirect(true);
+      setUi({ phase: "end", hint: false, flash: null, preload: true });
+    }
     setShot(p === null ? null : Number(p));
     setReady(true);
   }, []);
@@ -599,21 +618,25 @@ export default function Experience() {
     await audio.current.start();
     audio.current.setSection("intro");
     setStarted(true);
-    setUi({ phase: "intro", hint: false, flash: null });
+    setUi({ phase: "intro", hint: false, flash: null, preload: false });
   };
+  const onCovered = useCallback(() => setCovered(true), []);
   const again = () => {
     audio.current?.setSection("intro");
-    setUi({ phase: "intro", hint: false, flash: null });
+    setCovered(false);
+    setDirect(false);
+    setStarted(true);
+    setUi({ phase: "intro", hint: false, flash: null, preload: false });
     setRunId((r) => r + 1);
   };
 
-  const cinema = shot !== null || ui.phase !== "title";
+  const cinema = (shot !== null || ui.phase !== "title") && ui.phase !== "end";
 
   return (
     <>
-      <Canvas shadows dpr={[1, 2]} gl={{ antialias: true }} camera={{ fov: 40, near: 1, far: 30000, position: [240, 140, -200] }}>
+      <Canvas frameloop={covered || direct ? "never" : "always"} shadows dpr={[1, 2]} gl={{ antialias: true }} camera={{ fov: 40, near: 1, far: 30000, position: [240, 140, -200] }}>
         <Suspense fallback={null}>
-          {ready && <World runId={runId} started={started || shot !== null} audio={audio} shot={shot} onUi={onUi} />}
+          {ready && !direct && <World runId={runId} started={started || shot !== null} audio={audio} shot={shot} onUi={onUi} />}
           <EffectComposer multisampling={4}>
             {/* Kontaktschatten zwischen Noppen, in Fugen und unter der Figur */}
             <N8AO aoRadius={7} distanceFalloff={1.5} intensity={2.2} quality="medium" halfRes />
@@ -641,11 +664,9 @@ export default function Experience() {
       {ui.phase === "intro" && shot === null && <div className="chapter">Akt 1 · Klemmbaustein</div>}
       {ui.hint && ui.phase === "fall" && <div className="hint-fall">Steuern: Maus, Finger oder WASD</div>}
       {ui.flash && <div className="flash">{ui.flash}</div>}
-      <div className={`end ${ui.phase === "end" ? "on" : ""}`}>
-        <p className="kicker">Ende von Akt 1</p>
-        <h2>Akt 2 · Aquarell folgt</h2>
-        {ui.phase === "end" && <button onClick={again}>Nochmal springen</button>}
-      </div>
+      {(ui.preload || ui.phase === "end") && (
+        <WatercolorAct active={ui.phase === "end"} shot={direct ? shot : null} audio={audio} onCovered={onCovered} onRestart={again} />
+      )}
     </>
   );
 }
