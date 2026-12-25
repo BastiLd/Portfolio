@@ -1,0 +1,78 @@
+/* Akt 5: Kupferstich. Papier und eine Druckfarbe, Farbe gehört nur den Projekten. */
+.ar, .ar-list, .ar-index { --ink: #12303a; --paper: #e4e8e3; --lift: #f1f3ef; color: var(--ink); font-family: var(--ar-text), sans-serif; line-height: 1.5; }
+.ar { position: fixed; inset: 0; background: var(--paper); overflow: hidden; }
+.ar-surface { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+.ar-surface:active { cursor: grabbing; }
+.ar.is-open .ar-surface { cursor: default; }
+
+.ar h1, .ar h2, .ar-list h1, .ar-list h2, .ar-index h2 { font-family: var(--ar-display), serif; font-weight: 400; margin: 0; line-height: 1.04; text-wrap: balance; }
+
+.ar button, .ar a, .ar-index button { font: inherit; font-weight: 600; letter-spacing: 0; color: var(--ink); background: var(--paper); border: 1.5px solid var(--ink); border-radius: 3px; box-sizing: border-box; padding: .55rem .9rem; min-height: 44px; display: inline-flex; align-items: center; text-decoration: none; cursor: pointer; transition: background .15s, color .15s; }
+.ar button:hover, .ar a:hover, .ar-index button:hover { background: var(--ink); color: var(--paper); transform: none; }
+.ar button:focus-visible, .ar a:focus-visible, .ar-index :focus-visible, .ar-list :focus-visible { outline: 3px solid #d93a2f; outline-offset: 2px; }
+.ar button:disabled { opacity: .35; pointer-events: none; }
+.ar .ar-main { background: var(--ink); color: var(--paper); padding-inline: 1.3rem; }
+.ar .ar-main:hover { background: #d93a2f; border-color: #d93a2f; color: #fff; }
+
+.ar-top { position: absolute; inset: 0 0 auto; padding: clamp(1rem, 2.4vw, 2rem); display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; pointer-events: none; }
+.ar-top > * { pointer-events: auto; }
+.ar-top h1 { font-size: clamp(2rem, 4vw, 3.4rem); transition: font-size 1s cubic-bezier(.6,0,.2,1); }
+.ar.is-intro .ar-top h1 { font-size: clamp(4rem, 15vw, 13rem); }
+.ar-top nav { display: flex; align-items: flex-start; align-content: flex-start; gap: .5rem; flex-wrap: wrap; justify-content: flex-end; }
+.ar .ar-skip { position: absolute; right: clamp(1rem, 2.4vw, 2rem); bottom: clamp(1rem, 2.4vw, 2rem); }
+
+.ar-floors { position: absolute; right: clamp(1rem, 2.4vw, 2rem); top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: flex-end; transition: opacity .4s; }
+.ar .ar-floors button { background: none; border: 0; border-radius: 0; min-height: 0; padding: .3rem .7rem .3rem .5rem; border-right: 3px solid rgb(18 48 58 / .3); font-weight: 500; text-shadow: 0 0 4px var(--paper), 0 0 4px var(--paper), 0 0 10px var(--paper), 0 0 10px var(--paper); }
+.ar .ar-floors button:hover { border-color: #d93a2f; color: var(--ink); background: var(--paper); }
+.ar .ar-floors button[aria-current] { border-color: var(--ink); font-weight: 800; background: var(--paper); }
+.is-open .ar-floors, .is-intro .ar-floors { opacity: 0; pointer-events: none; visibility: hidden; }
+
+.ar-label { position: absolute; left: clamp(1rem, 2.4vw, 2rem); bottom: clamp(1rem, 2.4vw, 2rem); width: min(27rem, calc(100vw - 2rem)); box-sizing: border-box; background: var(--paper); border: 1.5px solid var(--ink); outline: 1px solid var(--ink); outline-offset: -6px; padding: 1.4rem 1.5rem; }
+.ar-label h2 { font-size: clamp(1.6rem, 2.6vw, 2.2rem); }
+.ar-label p { margin: .5rem 0 0; }
+.ar-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1.1rem; }
+
+.ar-sheet { position: absolute; right: clamp(1rem, 6vw, 7rem); top: 50%; transform: translateY(-50%); width: min(25rem, 36vw); max-height: calc(100dvh - 9rem); display: flex; flex-direction: column; outline: none; animation: ar-in .7s .6s both cubic-bezier(.2,.7,.2,1); }
+.ar-scroll { overflow: auto; min-height: 0; }
+.ar-sheet .ar-actions { flex: none; }
+.ar-sheet h2 { font-size: clamp(2.2rem, 4.2vw, 3.8rem); overflow-wrap: break-word; hyphens: auto; }
+.ar-what { font-size: 1.15rem; margin: 1rem 0 0; }
+.ar-sheet dl { margin: 1.4rem 0 0; border-top: 1.5px solid var(--ink); }
+.ar-sheet dl div { display: grid; grid-template-columns: 6.5rem 1fr; gap: .8rem; padding: .55rem 0; border-bottom: 1px solid rgb(18 48 58 / .3); }
+.ar-sheet dt { font-weight: 700; } .ar-sheet dd { margin: 0; }
+.ar-links { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1.2rem 0 0; }
+@keyframes ar-in { from { opacity: 0; translate: 0 1.2rem; } }
+
+.ar-index { width: min(72rem, 100vw); max-width: none; height: 100dvh; max-height: none; margin: 0 0 0 auto; padding: 0; border: 0; border-left: 1.5px solid var(--ink); background: var(--paper); }
+.ar-index::backdrop { background: rgb(18 48 58 / .55); }
+.ar-index-body { padding: clamp(1.2rem, 4vw, 3.5rem); }
+.ar-index .ar-close { float: right; }
+.ar-index-head h2 { font-size: clamp(2.4rem, 6vw, 4.5rem); }
+.ar-index-head label { display: block; margin: 1.4rem 0 0; font-weight: 700; }
+.ar-index-head input { display: block; width: min(28rem, 100%); box-sizing: border-box; margin-top: .3rem; font: inherit; font-weight: 400; font-size: 1.1rem; color: inherit; background: var(--lift); border: 1.5px solid var(--ink); border-radius: 3px; padding: .7rem .9rem; }
+.ar-index h3, .ar-list h3 { font-size: 1.05rem; font-weight: 800; margin: 2.6rem 0 0; padding-bottom: .5rem; border-bottom: 1.5px solid var(--ink); }
+.ar-index ul, .ar-list ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr)); column-gap: 2rem; }
+.ar-index li, .ar-list li { padding: .8rem 0; border-bottom: 1px solid rgb(18 48 58 / .22); }
+.ar-index li p, .ar-list li p { margin: .15rem 0 0; font-size: .95rem; }
+.ar-index .ar-entry { background: none; border: 0; padding: 0; min-height: 28px; font-weight: 700; font-size: 1.05rem; text-align: left; }
+.ar-index .ar-entry:hover { background: none; color: #b3261c; text-decoration: underline; text-underline-offset: .2em; }
+.ar-none { margin-top: 2rem; }
+
+/* Ohne WebGL: dieselben Projekte als ruhige Seite */
+.ar-list { position: fixed; inset: 0; overflow: auto; background: var(--paper); padding: clamp(1.2rem, 5vw, 4rem); }
+.ar-list h1 { font-size: clamp(3rem, 10vw, 7rem); }
+.ar-list a { color: inherit; font-weight: 600; }
+
+@media (max-width: 819px) {
+  .ar-floors { display: none; }
+  .ar-top { padding: 1rem; }
+  .ar button, .ar a { padding: .45rem .7rem; }
+  .ar-top nav { gap: .3rem; flex-wrap: nowrap; } .ar-top nav > * { font-size: .85rem; padding-inline: .55rem !important; white-space: nowrap; }
+  .ar-label { padding: 1.1rem 1.2rem; }
+  .ar-label p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .ar-sheet { left: 0; right: 0; top: auto; bottom: 0; width: auto; max-height: 48dvh; transform: none; animation: none; background: rgb(228 232 227 / .99); /* nicht ganz deckend: Chrome blendet sonst die Zeichenfläche darüber aus */ border-top: 1.5px solid var(--ink); padding: 1.2rem 1rem 1rem; }
+  .ar-sheet h2 { font-size: 2rem; } .ar-what { font-size: 1rem; margin-top: .5rem; }
+  .ar-sheet dl { margin-top: .9rem; }
+  .ar-sheet .ar-actions { margin-top: .8rem; flex-wrap: nowrap; gap: .35rem; } .ar-sheet .ar-main { padding-inline: .8rem; } .ar-sheet .ar-actions button { white-space: nowrap; padding-inline: .7rem; }
+}
+@media (prefers-reduced-motion: reduce) { .ar *, .ar-sheet { animation: none !important; transition: none !important; } }
